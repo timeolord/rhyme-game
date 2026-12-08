@@ -165,6 +165,40 @@ fn draw_frame(g: &Grid, groups: &[Vec<String>], seed: u64, scheme: &str, pos: f6
     centered("space pause   t tap   left/right shift the 1   up/down move start   s scheme   n new words   r reset", h - 20.0, 18.0, DARKGRAY);
 }
 
+// the seek bar spans the window minus room for the time labels on each side
+struct SeekBar {
+    x: f32,
+    y: f32,
+    w: f32,
+}
+
+fn seek_bar() -> SeekBar {
+    SeekBar { x: 80.0, y: screen_height() - 90.0, w: screen_width() - 160.0 }
+}
+
+fn on_seek_bar(b: &SeekBar, (mx, my): (f32, f32)) -> bool {
+    mx >= b.x - 10.0 && mx <= b.x + b.w + 10.0 && (my - b.y).abs() < 16.0
+}
+
+fn seek_time(b: &SeekBar, mx: f32, duration: f64) -> f64 {
+    ((mx - b.x) / b.w).clamp(0.0, 1.0) as f64 * duration
+}
+
+fn clock(t: f64) -> String {
+    format!("{}:{:02}", t as u64 / 60, t as u64 % 60)
+}
+
+fn draw_seek_bar(b: &SeekBar, g: &Grid, pos: f64, duration: f64, dragging: bool) {
+    let at = |t: f64| b.x + (t / duration).clamp(0.0, 1.0) as f32 * b.w;
+    draw_rectangle(b.x, b.y - 3.0, b.w, 6.0, Color::from_rgba(60, 60, 70, 255));
+    draw_rectangle(b.x, b.y - 3.0, at(pos) - b.x, 6.0, GRAY);
+    // orange tick where the words start
+    draw_rectangle(at(g.start) - 1.0, b.y - 9.0, 2.0, 18.0, ORANGE);
+    draw_circle(at(pos), b.y, if dragging { 10.0 } else { 7.0 }, WHITE);
+    draw_text(&clock(pos), 20.0, b.y + 6.0, 20.0, GRAY);
+    draw_text(&clock(duration), b.x + b.w + 16.0, b.y + 6.0, 20.0, GRAY);
+}
+
 #[macroquad::main("rhyme game")]
 async fn main() {
     let name = std::env::args().nth(1).expect("usage: rhyme_game <beat name>, see 01_analyze/output/");
@@ -173,7 +207,8 @@ async fn main() {
 
     let mut manager = AudioManager::<DefaultBackend>::new(AudioManagerSettings::default()).expect("audio device");
     let sound = StaticSoundData::from_file(format!("01_analyze/output/{name}/audio.wav")).expect("audio.wav");
-    let mut handle: StaticSoundHandle = manager.play(sound).expect("play");
+    // loop the whole beat so it keeps going while you freestyle
+    let mut handle: StaticSoundHandle = manager.play(sound.loop_region(..)).expect("play");
 
     let auto = grid_from_analysis(&analysis);
     let mut grid = auto.clone();
@@ -181,9 +216,21 @@ async fn main() {
     let mut seed: u64 = mix(get_time().to_bits());
     let mut status = String::from("auto grid");
     let mut scheme: usize = 0;
+    // while dragging, the knob position is a preview and the actual seek happens on release
+    let mut drag: Option<f64> = None;
 
     loop {
-        let pos = handle.position();
+        let bar = seek_bar();
+        let mouse = mouse_position();
+        if is_mouse_button_pressed(MouseButton::Left) && on_seek_bar(&bar, mouse) || drag.is_some() && is_mouse_button_down(MouseButton::Left) {
+            drag = Some(seek_time(&bar, mouse.0, analysis.duration));
+        }
+        if let Some(t) = drag.filter(|_| is_mouse_button_released(MouseButton::Left)) {
+            handle.seek_to(t);
+            taps.clear();
+            drag = None;
+        }
+        let pos = drag.unwrap_or_else(|| handle.position());
         if is_key_pressed(KeyCode::Escape) { break }
         if is_key_pressed(KeyCode::Space) {
             match handle.state() {
@@ -192,7 +239,7 @@ async fn main() {
             }
         }
         if is_key_pressed(KeyCode::T) {
-            if taps.last().is_some_and(|&l| pos - l > TAP_TIMEOUT) { taps.clear() }
+            if taps.last().is_some_and(|&l| (pos - l).abs() > TAP_TIMEOUT) { taps.clear() }
             taps.push(pos);
             if taps.len() >= 4 {
                 grid = grid_from_taps(&taps, analysis.duration, grid.start);
@@ -213,6 +260,7 @@ async fn main() {
             status = String::from("auto grid");
         }
         draw_frame(&grid, &groups, seed, SCHEMES[scheme], pos, &status);
+        draw_seek_bar(&bar, &grid, pos, analysis.duration, drag.is_some());
         next_frame().await
     }
 }
