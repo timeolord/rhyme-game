@@ -20,7 +20,7 @@ def rhyme_part(phones: list[str]) -> str:
 
 
 def build(min_zipf: float) -> list[list[str]]:
-    words = {w: ps[0] for w, ps in cmudict.dict().items() if w.isalpha() and len(w) > 1 and zipf_frequency(w, "en") >= min_zipf}
+    words = {w: ps[0] for w, ps in cmudict.dict().items() if w.isalpha() and len(w) > 2 and zipf_frequency(w, "en") >= min_zipf}
     groups = defaultdict(list)
     for w, phones in words.items():
         groups[rhyme_part(phones)].append(w)
