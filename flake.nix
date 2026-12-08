@@ -1,0 +1,40 @@
+{
+  description = "rhyme game: freestyle over your own beats";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    flake-utils.url = "github:numtide/flake-utils";
+  };
+
+  outputs = { self, nixpkgs, flake-utils }:
+    flake-utils.lib.eachDefaultSystem (system:
+      let
+        pkgs = import nixpkgs { inherit system; };
+
+        # beat this! isn't in nixpkgs, but every dep is, so build it straight from github
+        beat-this = pkgs.python3Packages.buildPythonPackage {
+          pname = "beat-this";
+          version = "1.1.0";
+          pyproject = true;
+          src = pkgs.fetchFromGitHub {
+            owner = "CPJKU";
+            repo = "beat_this";
+            rev = "b95c8ab0c58c2d9fcfd40508ae8dffbc05ac4f5c";
+            hash = "sha256-bya9HP7oCq4AnTSKOkMfPnzVLlHnFhwH24AkgtlaB8Y=";
+          };
+          build-system = [ pkgs.python3Packages.setuptools ];
+          dependencies = with pkgs.python3Packages; [ numpy torch torchaudio einops rotary-embedding-torch soxr soundfile ];
+          doCheck = false;
+        };
+
+        python = pkgs.python3.withPackages (ps: [ beat-this ps.numpy ps.soundfile ps.cmudict ps.wordfreq ]);
+
+        # miniquad dlopens these at runtime
+        runtime_libs = with pkgs; [ libGL xorg.libX11 xorg.libXi xorg.libXcursor xorg.libXrandr libxkbcommon alsa-lib ];
+      in {
+        devShells.default = pkgs.mkShell {
+          packages = with pkgs; [ python ffmpeg cargo rustc rustfmt clippy rust-analyzer pkg-config alsa-lib ];
+          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtime_libs;
+        };
+      });
+}
