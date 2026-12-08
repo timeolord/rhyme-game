@@ -249,7 +249,7 @@ fn draw_frame(g: &Grid, groups: &[Vec<String>], seed: u64, scheme: &str, pos: f6
     }
 
     centered(&format!("{:.1} bpm   {}   {}", local_bpm(g, pos), scheme, status), h - 50.0, 22.0, GRAY);
-    centered("space pause  t tap  left/right the 1  up/down start  [ ] half/double  s scheme  n words  r reset", h - 20.0, 16.0, DARKGRAY);
+    centered("space pause  t tap  left/right the 1  up/down start  [ ] half/double  s scheme  n words  r restart  g auto grid", h - 20.0, 16.0, DARKGRAY);
 }
 
 // the seek bar spans the window minus room for the time labels on each side
@@ -368,6 +368,11 @@ async fn main() {
         if is_key_pressed(KeyCode::N) { seed = mix(seed) }
         if is_key_pressed(KeyCode::S) { scheme = (scheme + 1) % SCHEMES.len() }
         if is_key_pressed(KeyCode::R) {
+            handle.seek_to(0.0);
+            handle.resume(Tween::default());
+            taps.clear();
+        }
+        if is_key_pressed(KeyCode::G) {
             grid = auto.clone();
             taps.clear();
             anchors.clear();
