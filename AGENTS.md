@@ -11,7 +11,7 @@ A quick and dirty freestyle game: drop in your own beat, get a beat grid from it
 | `02_corpus/` | rhyme groups from cmudict, filtered by word frequency |
 | `03_game/` | the rust game that plays a beat and shows words on the grid |
 | `_shared/` | factory: how words map onto bars |
-| `_tools/` | `links.py` checks every link and input path |
+| `_tools/` | `links.py` checks every link and input path; `snap.fish <beat> <dir> <seconds>...` renders game frames to png on a headless x server |
 
 `./play.fish [beat name]` does the whole thing: analyzes new beats, builds the corpus if missing, starts the game. Run single stages from the root inside the flake dev shell (`direnv allow` or `nix develop`).
 

@@ -288,9 +288,23 @@ fn draw_seek_bar(b: &SeekBar, g: &Grid, pos: f64, duration: f64, dragging: bool)
 
 #[macroquad::main("rhyme game")]
 async fn main() {
-    let name = std::env::args().nth(1).expect("usage: rhyme_game <beat name>, see 01_analyze/output/");
+    let args: Vec<String> = std::env::args().collect();
+    let name = args.get(1).expect("usage: rhyme_game <beat name> [--snap <out dir> <seconds>...], see 01_analyze/output/");
     let analysis: Analysis = load(&format!("01_analyze/output/{name}/analysis.json"));
     let groups: Vec<Vec<String>> = load("02_corpus/output/rhymes.json");
+
+    // snapshot mode: draw the frame at each given song time to a png, no audio, fixed words, then exit
+    if args.get(2).is_some_and(|a| a == "--snap") {
+        let out = args.get(3).expect("--snap needs an output dir");
+        let grid = grid_from_analysis(&analysis);
+        for t in args[4..].iter().map(|t| t.parse::<f64>().expect("snapshot times are seconds")) {
+            draw_frame(&grid, &groups, 1, SCHEMES[0], t, "snapshot");
+            draw_seek_bar(&seek_bar(), &grid, t, analysis.duration, false);
+            get_screen_data().export_png(&format!("{out}/{t:.2}.png"));
+            next_frame().await;
+        }
+        return;
+    }
 
     let mut manager = AudioManager::<DefaultBackend>::new(AudioManagerSettings::default()).expect("audio device");
     let sound = StaticSoundData::from_file(format!("01_analyze/output/{name}/audio.wav")).expect("audio.wav");

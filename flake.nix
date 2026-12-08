@@ -33,7 +33,7 @@
         runtime_libs = with pkgs; [ libGL libx11 libxi libxcursor libxrandr libxkbcommon alsa-lib ];
       in {
         devShells.default = pkgs.mkShell {
-          packages = with pkgs; [ python ffmpeg cargo rustc rustfmt clippy rust-analyzer pkg-config alsa-lib dbus ];
+          packages = with pkgs; [ python ffmpeg cargo rustc rustfmt clippy rust-analyzer pkg-config alsa-lib dbus xvfb-run ];
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtime_libs;
         };
       });

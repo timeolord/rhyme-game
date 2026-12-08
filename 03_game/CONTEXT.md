@@ -16,5 +16,8 @@ Do NOT load: `../beats/`, the python scripts.
 ## Outputs
 - none on disk, it's the game
 
+## Check (visual)
+To look at the screen without opening a window, run `_tools/snap.fish <name> <out dir> <seconds>...`: it renders the frame at each song time to a png on a headless x server with no audio and fixed words.
+
 ## Check
 A person plays it: the orange dot lands on the 1 and the words change on the bar. If not, fix it with taps and arrows, and note beats that needed fixing so 01 can improve.
