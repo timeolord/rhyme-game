@@ -239,7 +239,7 @@ fn draw_frame(g: &Grid, groups: &[Vec<String>], seed: u64, scheme: &str, pos: f6
         let alpha = slot_alpha(slot);
         if alpha > 0.0 {
             let word_bar = (k >= first).then(|| k - first);
-            draw_row(groups, seed, scheme, word_bar, y_now + slot * spacing, alpha, bar == Some(k), in_bar);
+            draw_row(groups, seed, scheme, word_bar, (y_now + slot * spacing).round(), alpha, bar == Some(k), in_bar);
         }
     });
 
@@ -250,6 +250,16 @@ fn draw_frame(g: &Grid, groups: &[Vec<String>], seed: u64, scheme: &str, pos: f6
 
     centered(&format!("{:.1} bpm   {}   {}", local_bpm(g, pos), scheme, status), h - 50.0, 22.0, GRAY);
     centered("space pause  t tap  left/right the 1  up/down start  [ ] half/double  s scheme  n words  r restart  g auto grid", h - 20.0, 16.0, DARKGRAY);
+}
+
+// kira only moves its position once per audio buffer (about 10ms), so drawing straight from it judders;
+// instead run on the wall clock and nudge toward the audio position, snapping on seeks, loops and pauses
+fn smooth_clock(prev: f64, audio: f64, dt: f64, playing: bool) -> f64 {
+    let predicted = prev + dt;
+    match (playing, audio - predicted) {
+        (true, err) if err.abs() < 0.05 => predicted + err * 0.1,
+        _ => audio,
+    }
 }
 
 // the seek bar spans the window minus room for the time labels on each side
@@ -323,6 +333,9 @@ async fn main() {
     let mut scheme: usize = 0;
     // while dragging, the knob position is a preview and the actual seek happens on release
     let mut drag: Option<f64> = None;
+    // the smoothed song time the screen follows, and the wall clock of the last frame
+    let mut song_time = handle.position();
+    let mut last_frame = get_time();
 
     loop {
         let bar = seek_bar();
@@ -335,7 +348,10 @@ async fn main() {
             taps.clear();
             drag = None;
         }
-        let pos = drag.unwrap_or_else(|| handle.position());
+        let now = get_time();
+        song_time = smooth_clock(song_time, handle.position(), now - last_frame, handle.state() == PlaybackState::Playing);
+        last_frame = now;
+        let pos = drag.unwrap_or(song_time);
         if is_key_pressed(KeyCode::Escape) { break }
         if is_key_pressed(KeyCode::Space) {
             match handle.state() {
@@ -452,5 +468,25 @@ mod tests {
     fn shifting_the_one_moves_every_bar() {
         let g = even_grid(32);
         assert_eq!(shift_phase(&g, 1).downbeats, vec![0.5, 2.5, 4.5, 6.5, 8.5, 10.5, 12.5, 14.5]);
+    }
+
+    #[test]
+    fn smooth_clock_turns_steps_into_even_motion() {
+        // audio position in 10.7ms steps, frames every 16.7ms
+        let audio = |t: f64| (t / 0.0107).floor() * 0.0107;
+        let frames: Vec<f64> = (0..300).map(|i| i as f64 / 60.0).collect();
+        let clocks: Vec<f64> = frames.windows(2).scan(0.0, |c, w| { *c = smooth_clock(*c, audio(w[1]), w[1] - w[0], true); Some(*c) }).collect();
+        let steps: Vec<f64> = clocks.windows(2).map(|w| w[1] - w[0]).skip(60).collect();
+        let raw: Vec<f64> = frames.windows(2).map(|w| audio(w[1]) - audio(w[0])).skip(60).collect();
+        let spread = |v: &[f64]| v.iter().cloned().fold(f64::MIN, f64::max) - v.iter().cloned().fold(f64::MAX, f64::min);
+        assert!(spread(&steps) < 0.002, "smoothed steps vary by {}", spread(&steps));
+        assert!(spread(&raw) > 0.01);
+        assert!(clocks.iter().zip(&frames[1..]).skip(60).all(|(c, t)| (c - t).abs() < 0.012));
+    }
+
+    #[test]
+    fn smooth_clock_snaps_on_seek_and_pause() {
+        assert_eq!(smooth_clock(10.0, 42.0, 0.016, true), 42.0);
+        assert_eq!(smooth_clock(10.0, 10.0, 0.016, false), 10.0);
     }
 }
