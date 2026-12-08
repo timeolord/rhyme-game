@@ -34,6 +34,7 @@ async fn main() {
     let groups: Vec<Group> = load("02_corpus/output/rhymes.json");
     let mut schemes = parse_schemes(&std::fs::read_to_string(SCHEMES_FILE).expect(SCHEMES_FILE));
     assert!(!schemes.is_empty(), "{SCHEMES_FILE} has no valid schemes");
+    warm_fonts();
 
     // snapshot mode: draw the frame at each given song time to a png, no audio, fixed words, then exit;
     // after those it also draws the open dropdown, the editor, and a frame with internal rhymes

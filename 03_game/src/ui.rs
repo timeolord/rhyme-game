@@ -36,6 +36,23 @@ fn centered(text: &str, y: f32, size: f32, color: Color) {
     draw_text(text, (screen_width() - dims.width) / 2.0, y, size, color);
 }
 
+// sizes the font cache is warmed for; every size drawn gets snapped to one of these
+const FONT_SIZES: std::ops::RangeInclusive<u16> = 10..=60;
+
+// even sizes only, so the glyph cache stays small and is fully built before the first frame
+fn font_size(size: f32) -> f32 {
+    ((size / 2.0).floor() * 2.0).clamp(*FONT_SIZES.start() as f32, *FONT_SIZES.end() as f32)
+}
+
+// caching glyphs mid frame can rebuild the font texture under text already queued and garble it,
+// so every printable character is cached at every even size before anything is drawn
+pub fn warm_fonts() {
+    let ascii: String = (' '..='~').collect();
+    FONT_SIZES.step_by(2).for_each(|size| {
+        measure_text(&ascii, None, size, 1.0);
+    });
+}
+
 // the hint line along the bottom edge, shrunk to fit narrow windows
 fn help_line(text: &str) {
     fitted(text, screen_width() / 2.0, screen_height() - 24.0, 16.0, screen_width() - 24.0, DARKGRAY);
@@ -44,7 +61,7 @@ fn help_line(text: &str) {
 // text centered on a point, shrunk if needed so it fits the given width
 fn fitted(text: &str, cx: f32, cy: f32, size: f32, max_w: f32, color: Color) {
     let w = measure_text(text, None, size as u16, 1.0).width;
-    let size = if w > max_w { size * max_w / w } else { size };
+    let size = font_size(if w > max_w { size * max_w / w } else { size });
     let d = measure_text(text, None, size as u16, 1.0);
     draw_text(text, (cx - d.width / 2.0).round(), (cy + d.offset_y / 2.0).round(), size, color);
 }
