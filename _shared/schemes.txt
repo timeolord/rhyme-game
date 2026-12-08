@@ -1,7 +1,8 @@
 # rhyme schemes for the game's dropdown and the editor's templates, read when the game starts
 # the editor (e in game) saves here too, replacing a line with the same name
 # one per line: the pattern, then an optional name
-# a pattern is one group of 4 cells per bar, split by /, one cell per beat: a letter is a rhyme word on that beat, . is empty
+# a pattern is one group of cells per bar, split by /: a letter is a rhyme word on that slot, . is empty
+# 4 cells per bar is one per beat, 8 is eighths, 12 is triplets, 16 is sixteenths
 # same letter rhymes, different letters never share a stressed vowel
 # a short form like AABB also works and puts each letter on beat 4
 ...A/...A/...B/...B couplets
@@ -9,3 +10,4 @@
 ...A/...A/...A/...A monorhyme
 ...A/...B/...B/...A enclosed
 ..../...A/..../...A even bars rhyme
+....A....A../....A....A../....B....B../....B....B.. triplet couplets

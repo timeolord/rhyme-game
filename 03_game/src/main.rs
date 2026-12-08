@@ -42,7 +42,8 @@ async fn main() {
         let grid = grid_from_analysis(&analysis);
         let times: Vec<f64> = args[4..].iter().map(|t| t.parse::<f64>().expect("snapshot times are seconds")).collect();
         let first = times.first().copied().unwrap_or(0.0);
-        let inner = Scheme { name: String::from("inner rhymes"), bars: parse_pattern("A..A/.B.B/C.C./..DD").unwrap() };
+        let (division, bars) = parse_pattern("A..A..B..A../..C..B..C.../D.D.D.....A./AB.CD.......").unwrap();
+        let inner = Scheme { name: String::from("triplets"), division, bars };
         let away = vec2(-1.0, -1.0);
         for t in &times {
             draw_frame(&grid, &groups, 1, &schemes[0], *t, "snapshot");
@@ -58,7 +59,7 @@ async fn main() {
                 draw_button_bar(&schemes, 0, true, dropdown_item(1).center());
             })),
             ("editor", Box::new(|| {
-                let ed = Editor { bars: inner.bars.clone(), name: String::from("inner rhymes"), ..new_editor(&schemes, 0) };
+                let ed = Editor { bars: inner.bars.clone(), division: inner.division, name: String::from("triplets"), ..new_editor(&schemes, 0) };
                 draw_editor(&ed, &schemes, vec2(-1.0, -1.0));
             })),
             ("inner", Box::new(|| {
@@ -117,12 +118,12 @@ async fn main() {
                 EditorAction::Nothing => editor = Some(ed),
                 EditorAction::Close => {}
                 EditorAction::Play => {
-                    (schemes, scheme) = upsert(&schemes, Scheme { name: String::from("unsaved"), bars: ed.bars.clone() });
+                    (schemes, scheme) = upsert(&schemes, Scheme { name: String::from("unsaved"), division: ed.division, bars: ed.bars.clone() });
                     status = String::from("playing unsaved scheme");
                 }
                 EditorAction::Save if ed.name.trim().is_empty() => editor = Some(Editor { note: String::from("type a name first"), ..ed }),
                 EditorAction::Save => {
-                    let s = Scheme { name: ed.name.trim().to_string(), bars: ed.bars.clone() };
+                    let s = Scheme { name: ed.name.trim().to_string(), division: ed.division, bars: ed.bars.clone() };
                     match save_scheme(&s) {
                         Ok(()) => {
                             status = format!("saved {} to {SCHEMES_FILE}", s.name);

@@ -1,6 +1,6 @@
 // everything drawn on screen: the scrolling bars, the seek bar, the scheme dropdown and the scheme editor
 use crate::grid::{BEATS_PER_BAR, Grid, index_at, local_bpm, nearest_index, start_bar};
-use crate::scheme::{Bar, Group, Scheme, word_for_cell};
+use crate::scheme::{Bar, DIVISIONS, Group, Scheme, empty_bar, remap, word_for_cell};
 use macroquad::prelude::*;
 
 // how long rows take to glide up one slot when a new bar starts
@@ -60,35 +60,46 @@ fn slot_alpha(s: f32) -> f32 {
     }
 }
 
-// one beat dot: the playing beat is big, beats already played in this bar stay filled, the 1 is orange
-fn draw_dot(x: f32, y: f32, k: usize, now: bool, in_bar: Option<usize>, alpha: f32) {
-    let playing = now && in_bar == Some(k);
-    let played = now && in_bar.is_some_and(|i| i > k);
-    let base = if k == 0 { ORANGE } else { WHITE };
-    let color = match (playing, played) {
-        (true, _) => base,
-        (_, true) => dim(base, 0.5),
-        _ => dim(DARKGRAY, alpha),
-    };
-    draw_circle(x, y, if playing { 16.0 } else { 10.0 }, color);
-}
-
-// a row is one bar split into a column per beat: a rhyme word where the scheme has a letter, a beat dot where it doesn't;
-// intro bars are all dots
+// a row is one bar with its slots spread evenly: a rhyme word where the scheme has a letter, a beat dot on each beat,
+// and a small tick on the slots between beats; intro bars are dots and ticks only
 #[allow(clippy::too_many_arguments)]
-fn draw_row(groups: &[Group], seed: u64, scheme: &Scheme, word_bar: Option<usize>, y: f32, alpha: f32, now: bool, in_bar: Option<usize>) {
-    let col_w = (screen_width() - 80.0) / BEATS_PER_BAR as f32;
-    let cx = |k: usize| 40.0 + col_w * (k as f32 + 0.5);
-    (0..BEATS_PER_BAR).for_each(|k| {
-        let cell = word_bar.and_then(|b| scheme.bars[b % scheme.bars.len()][k].zip(word_for_cell(groups, seed, scheme, b, k)));
-        match cell {
-            Some((letter, word)) => {
-                let landing = now && in_bar == Some(k);
-                let color = if landing { WHITE } else { dim(letter_color(letter), alpha) };
-                fitted(word, cx(k), y, if landing { 52.0 } else { 42.0 }, col_w - 12.0, color);
-            }
-            None => draw_dot(cx(k), y, k, now, in_bar, alpha),
-        }
+fn draw_row(groups: &[Group], seed: u64, scheme: &Scheme, word_bar: Option<usize>, y: f32, alpha: f32, now: bool, in_slot: Option<usize>) {
+    let div = scheme.division;
+    let slots = BEATS_PER_BAR * div;
+    let slot_w = (screen_width() - 80.0) / slots as f32;
+    let cx = |s: usize| 40.0 + slot_w * (s as f32 + 0.5);
+    let words: Vec<Option<(u8, &str)>> = (0..slots).map(|s| word_bar.and_then(|b| scheme.bars[b % scheme.bars.len()][s].zip(word_for_cell(groups, seed, scheme, b, s)))).collect();
+    let taken: Vec<usize> = (0..slots).filter(|&s| words[s].is_some()).collect();
+    // a word may spread until halfway to the next word, or to the window edge
+    let room = |s: usize| {
+        let near = taken.iter().filter(|&&o| o != s).map(|&o| o.abs_diff(s) as f32 * slot_w / 2.0).fold(f32::MAX, f32::min);
+        let edge = cx(s).min(screen_width() - cx(s)) - 8.0;
+        2.0 * near.min(edge).min(slot_w * div as f32 * 1.5) - 10.0
+    };
+    // the rhythm line: beat dots and smaller in between ticks, a letter colored marker where a word lands
+    (0..slots).for_each(|s| {
+        let lit = now && in_slot == Some(s);
+        let played = now && in_slot.is_some_and(|i| i > s);
+        let on_beat = s % div == 0;
+        let base = match (words[s], on_beat && s == 0) {
+            (Some((letter, _)), _) => letter_color(letter),
+            (None, true) => ORANGE,
+            (None, false) => WHITE,
+        };
+        let color = if lit { base } else if played { dim(base, 0.5) } else if words[s].is_some() { dim(base, alpha * 0.8) } else { dim(DARKGRAY, alpha) };
+        let size = match (on_beat || words[s].is_some(), lit) {
+            (true, true) => 14.0,
+            (true, false) => 8.0,
+            (false, true) => 8.0,
+            (false, false) => 4.0,
+        };
+        draw_circle(cx(s), y + 14.0, size, color);
+    });
+    // words float above the slot they land on, shrinking when neighbours are close
+    (0..slots).filter_map(|s| words[s].map(|w| (s, w))).for_each(|(s, (letter, word))| {
+        let landing = now && in_slot == Some(s);
+        let color = if landing { WHITE } else { dim(letter_color(letter), alpha) };
+        fitted(word, cx(s), y - 14.0, if landing { 44.0 } else { 36.0 }, room(s), color);
     });
 }
 
@@ -96,8 +107,11 @@ pub fn draw_frame(g: &Grid, groups: &[Group], seed: u64, scheme: &Scheme, pos: f
     clear_background(BG);
     let h = screen_height();
     let bar = index_at(&g.downbeats, pos);
-    // beats since the 1, long bars just keep the last dot lit
-    let in_bar = bar.and_then(|b| index_at(&g.beats, pos).map(|i| i.saturating_sub(nearest_index(&g.beats, g.downbeats[b])).min(BEATS_PER_BAR - 1)));
+    // beats since the 1 (long bars keep the last beat lit), then the slot inside that beat from how far through it we are
+    let beat = index_at(&g.beats, pos);
+    let in_bar = bar.and_then(|b| beat.map(|i| i.saturating_sub(nearest_index(&g.beats, g.downbeats[b])).min(BEATS_PER_BAR - 1)));
+    let through = beat.and_then(|i| g.beats.get(i + 1).map(|next| ((pos - g.beats[i]) / (next - g.beats[i])).clamp(0.0, 0.999)));
+    let in_slot = in_bar.map(|k| k * scheme.division + (through.unwrap_or(0.0) * scheme.division as f64) as usize);
     let first = start_bar(g);
     let n = bar.unwrap_or(0);
 
@@ -112,7 +126,7 @@ pub fn draw_frame(g: &Grid, groups: &[Group], seed: u64, scheme: &Scheme, pos: f
         let alpha = slot_alpha(slot);
         if alpha > 0.0 {
             let word_bar = (k >= first).then(|| k - first);
-            draw_row(groups, seed, scheme, word_bar, (y_now + slot * spacing).round(), alpha, bar == Some(k), in_bar);
+            draw_row(groups, seed, scheme, word_bar, (y_now + slot * spacing).round(), alpha, bar == Some(k), in_slot);
         }
     });
 
@@ -192,8 +206,9 @@ pub fn dropdown_click(open: bool, selected: usize, count: usize, mouse: Vec2) ->
 // a tiny picture of the scheme: one row per bar, one square per beat, colored by letter
 fn draw_mini(bars: &[Bar], x: f32, y: f32) {
     bars.iter().take(4).enumerate().for_each(|(r, bar)| {
+        let w = 28.0 / bar.len() as f32;
         bar.iter().enumerate().for_each(|(k, c)| {
-            draw_rectangle(x + k as f32 * 7.0, y + r as f32 * 7.0, 6.0, 6.0, c.map_or(Color::from_rgba(55, 55, 66, 255), letter_color));
+            draw_rectangle(x + k as f32 * w, y + r as f32 * 7.0, (w - 1.0).max(1.0), 6.0, c.map_or(Color::from_rgba(55, 55, 66, 255), letter_color));
         });
     });
 }
@@ -223,10 +238,11 @@ pub fn draw_dropdown(schemes: &[Scheme], selected: usize, open: bool, mouse: Vec
     }
 }
 
-// the scheme editor: a 4 by 4 grid painted with a letter brush, a name, and templates to start from
+// the scheme editor: a grid of 4 bars by however many slots the split gives, painted with a letter brush
 #[derive(Clone)]
 pub struct Editor {
     pub bars: Vec<Bar>,
+    pub division: usize,
     pub brush: Option<u8>,
     pub name: String,
     pub template: usize,
@@ -242,45 +258,56 @@ pub enum EditorAction {
 }
 
 pub fn new_editor(schemes: &[Scheme], current: usize) -> Editor {
-    Editor { bars: four_bars(&schemes[current].bars), brush: Some(b'A'), name: String::new(), template: current, menu_open: false, note: String::new() }
+    let s = &schemes[current];
+    Editor { bars: four_bars(&s.bars, s.division), division: s.division, brush: Some(b'A'), name: String::new(), template: current, menu_open: false, note: String::new() }
 }
 
 // the editor always works on exactly 4 bars, padding or cutting whatever it starts from
-fn four_bars(bars: &[Bar]) -> Vec<Bar> {
-    (0..4).map(|i| bars.get(i).copied().unwrap_or([None; BEATS_PER_BAR])).collect()
+fn four_bars(bars: &[Bar], division: usize) -> Vec<Bar> {
+    (0..4).map(|i| bars.get(i).cloned().unwrap_or_else(|| empty_bar(division))).collect()
 }
 
-const CELL_W: f32 = 84.0;
-const CELL_H: f32 = 50.0;
-const GAP: f32 = 8.0;
+const SPLIT_NAMES: [&str; 4] = ["quarter", "8th", "triplet", "16th"];
+const GRID_W: f32 = 480.0;
+const CELL_H: f32 = 46.0;
+const ROW_GAP: f32 = 8.0;
 
 fn grid_x() -> f32 {
-    screen_width() / 2.0 - 2.0 * (CELL_W + GAP) + 30.0
+    screen_width() / 2.0 - GRID_W / 2.0 + 30.0
 }
 
-fn grid_w() -> f32 {
-    4.0 * (CELL_W + GAP) - GAP
+// slots in the same beat sit close together, with a wider gap between beats so the beat lines stay readable
+fn cell_rect(division: usize, bar: usize, slot: usize) -> Rect {
+    let cols = BEATS_PER_BAR * division;
+    let (gap, beat_gap) = if division == 1 { (8.0, 0.0) } else { (3.0, 10.0) };
+    let w = (GRID_W - (cols - 1) as f32 * gap - (BEATS_PER_BAR - 1) as f32 * beat_gap) / cols as f32;
+    let x = grid_x() + slot as f32 * (w + gap) + (slot / division) as f32 * beat_gap;
+    Rect::new(x, 124.0 + bar as f32 * (CELL_H + ROW_GAP), w, CELL_H)
 }
 
-fn cell_rect(bar: usize, beat: usize) -> Rect {
-    Rect::new(grid_x() + beat as f32 * (CELL_W + GAP), 110.0 + bar as f32 * (CELL_H + GAP), CELL_W, CELL_H)
+fn split_rect(i: usize) -> Rect {
+    Rect::new(grid_x() + i as f32 * 96.0, 58.0, 88.0, 28.0)
 }
 
 fn brush_rect(i: usize) -> Rect {
-    Rect::new(grid_x() + i as f32 * 74.0, 354.0, 64.0, 40.0)
+    Rect::new(grid_x() + i as f32 * 74.0, 350.0, 64.0, 40.0)
 }
 
 fn name_rect() -> Rect {
-    Rect::new(grid_x(), 414.0, grid_w(), 36.0)
+    Rect::new(grid_x(), 406.0, GRID_W, 36.0)
 }
 
 fn action_rect(i: usize) -> Rect {
-    Rect::new(grid_x() + i as f32 * 125.0, 470.0, 110.0, 38.0)
+    Rect::new(grid_x() + i as f32 * 125.0, 458.0, 110.0, 38.0)
 }
 
 // brushes are the letters plus an eraser at the end
 fn brushes() -> Vec<Option<u8>> {
     LETTERS.iter().map(|&l| Some(l)).chain([None]).collect()
+}
+
+fn letters_in(bars: &[Bar]) -> usize {
+    bars.iter().flatten().filter(|c| c.is_some()).count()
 }
 
 // what a left or right click does to the editor; clicking a cell with its own letter clears it, right click always clears
@@ -289,15 +316,22 @@ pub fn editor_click(ed: &Editor, templates: &[Scheme], mouse: Vec2, right: bool)
         let (menu_open, picked) = dropdown_click(ed.menu_open, ed.template, templates.len(), mouse);
         // picking any item loads it, even the current one, so a template can be reset to after painting over it
         let item_hit = ed.menu_open && (0..templates.len()).any(|i| dropdown_item(i).contains(mouse));
-        let loaded = if item_hit { four_bars(&templates[picked].bars) } else { ed.bars.clone() };
-        return (Editor { menu_open, template: picked, bars: loaded, ..ed.clone() }, EditorAction::Nothing);
+        let (bars, division) = if item_hit { (four_bars(&templates[picked].bars, templates[picked].division), templates[picked].division) } else { (ed.bars.clone(), ed.division) };
+        return (Editor { menu_open, template: picked, bars, division, ..ed.clone() }, EditorAction::Nothing);
     }
-    let hit_cell = (0..4).flat_map(|b| (0..BEATS_PER_BAR).map(move |k| (b, k))).find(|&(b, k)| cell_rect(b, k).contains(mouse));
+    let slots = BEATS_PER_BAR * ed.division;
+    let hit_cell = (0..4).flat_map(|b| (0..slots).map(move |k| (b, k))).find(|&(b, k)| cell_rect(ed.division, b, k).contains(mouse));
     if let Some((b, k)) = hit_cell {
         let old = ed.bars[b][k];
         let new = if right || old == ed.brush { None } else { ed.brush };
-        let bars = ed.bars.iter().enumerate().map(|(i, bar)| if i == b { std::array::from_fn(|j| if j == k { new } else { bar[j] }) } else { *bar }).collect();
+        let bars = ed.bars.iter().enumerate().map(|(i, bar)| bar.iter().enumerate().map(|(j, &c)| if i == b && j == k { new } else { c }).collect()).collect();
         return (Editor { bars, ..ed.clone() }, EditorAction::Nothing);
+    }
+    if let Some(&division) = DIVISIONS.iter().enumerate().find(|(i, _)| split_rect(*i).contains(mouse)).map(|(_, d)| d) {
+        let bars = remap(&ed.bars, ed.division, division);
+        let lost = letters_in(&ed.bars) - letters_in(&bars);
+        let note = if lost > 0 { format!("{lost} cell{} had no matching slot and were dropped", if lost == 1 { "" } else { "s" }) } else { String::new() };
+        return (Editor { bars, division, note, ..ed.clone() }, EditorAction::Nothing);
     }
     if let Some(brush) = brushes().into_iter().enumerate().find(|(i, _)| brush_rect(*i).contains(mouse)).map(|(_, b)| b) {
         return (Editor { brush, ..ed.clone() }, EditorAction::Nothing);
@@ -319,20 +353,28 @@ pub fn draw_editor(ed: &Editor, templates: &[Scheme], mouse: Vec2) {
     draw_text("scheme editor", 24.0, 38.0, 30.0, WHITE);
     draw_text("start from", dropdown_button().x - 96.0, 36.0, 20.0, GRAY);
 
-    (0..BEATS_PER_BAR).for_each(|k| fitted(&format!("beat {}", k + 1), cell_rect(0, k).center().x, 94.0, 18.0, CELL_W, GRAY));
+    draw_text("split", grid_x() - 62.0, 78.0, 20.0, GRAY);
+    DIVISIONS.iter().zip(SPLIT_NAMES).enumerate().for_each(|(i, (&d, label))| draw_button(split_rect(i), label, mouse, ed.division == d));
+
+    let slots = BEATS_PER_BAR * ed.division;
+    (0..BEATS_PER_BAR).for_each(|k| {
+        let (l, r) = (cell_rect(ed.division, 0, k * ed.division), cell_rect(ed.division, 0, (k + 1) * ed.division - 1));
+        fitted(&format!("beat {}", k + 1), (l.x + r.x + r.w) / 2.0, 112.0, 18.0, r.x + r.w - l.x, GRAY);
+    });
     (0..4).for_each(|b| {
-        let r = cell_rect(b, 0);
-        draw_text(&format!("bar {}", b + 1), r.x - 62.0, r.y + 31.0, 20.0, GRAY);
-        (0..BEATS_PER_BAR).for_each(|k| {
-            let r = cell_rect(b, k);
+        let r = cell_rect(ed.division, b, 0);
+        draw_text(&format!("bar {}", b + 1), grid_x() - 62.0, r.y + 29.0, 20.0, GRAY);
+        (0..slots).for_each(|k| {
+            let r = cell_rect(ed.division, b, k);
+            let on_beat = k % ed.division == 0;
             match ed.bars[b][k] {
                 Some(l) => {
                     draw_rectangle(r.x, r.y, r.w, r.h, dim(letter_color(l), 0.25));
-                    fitted(&(l as char).to_string(), r.center().x, r.center().y, 32.0, r.w, letter_color(l));
+                    fitted(&(l as char).to_string(), r.center().x, r.center().y, 30.0, r.w, letter_color(l));
                 }
                 None => {
                     draw_rectangle(r.x, r.y, r.w, r.h, PANEL);
-                    draw_circle(r.center().x, r.center().y, 5.0, DARKGRAY);
+                    draw_circle(r.center().x, r.center().y, if on_beat { 5.0 } else { 3.0 }, DARKGRAY);
                 }
             }
             draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, if r.contains(mouse) { WHITE } else { EDGE });
@@ -351,14 +393,14 @@ pub fn draw_editor(ed: &Editor, templates: &[Scheme], mouse: Vec2) {
     let n = name_rect();
     draw_rectangle(n.x, n.y, n.w, n.h, PANEL);
     draw_rectangle_lines(n.x, n.y, n.w, n.h, 1.0, EDGE);
-    draw_text("name", n.x - 62.0, n.y + 24.0, 20.0, GRAY);
+    draw_text("name", grid_x() - 62.0, n.y + 24.0, 20.0, GRAY);
     let caret = if (get_time() * 2.0) as u64 % 2 == 0 { "|" } else { "" };
     let (text, color) = if ed.name.is_empty() { (format!("{caret}type a name to save"), DARKGRAY) } else { (format!("{}{caret}", ed.name), WHITE) };
     draw_text(&text, n.x + 10.0, n.y + 24.0, 20.0, color);
 
     ["play", "save", "close"].iter().enumerate().for_each(|(i, l)| draw_button(action_rect(i), l, mouse, false));
-    fitted(&ed.note, screen_width() / 2.0, 535.0, 20.0, screen_width() - 40.0, ORANGE);
-    help_line("pick a letter and click cells to paint, click again or right click to clear   play uses it now, save keeps it   esc closes");
+    fitted(&ed.note, screen_width() / 2.0, 525.0, 20.0, screen_width() - 40.0, ORANGE);
+    help_line("pick a split and a letter, click cells to paint, click again or right click to clear   play uses it now, save keeps it   esc closes");
     draw_dropdown(templates, ed.template, ed.menu_open, mouse);
 }
 
