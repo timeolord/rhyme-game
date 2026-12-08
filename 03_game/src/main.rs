@@ -1,4 +1,4 @@
-// freestyle over your own beat: each bar shows the word your line should land on
+// freestyle over your own beat: a 4 bar block on screen, each bar ending on the word your line should land on
 // run from the workspace root: cargo run --release --manifest-path 03_game/Cargo.toml -- <beat name>
 use kira::sound::PlaybackState;
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
@@ -55,12 +55,11 @@ fn midpoints(times: &[f64]) -> Vec<f64> {
     times.windows(2).map(|w| (w[0] + w[1]) / 2.0).chain(tail).collect()
 }
 
-// tempo where you are right now, from the median of the nearby beat gaps
+// tempo where you are right now, the average gap over the nearby beats
 fn local_bpm(g: &Grid, t: f64) -> f64 {
     let i = index_at(&g.beats, t).unwrap_or(0);
-    let mut gaps: Vec<f64> = g.beats[i.saturating_sub(4)..(i + 5).min(g.beats.len())].windows(2).map(|w| w[1] - w[0]).collect();
-    gaps.sort_by(f64::total_cmp);
-    gaps.get(gaps.len() / 2).map_or(0.0, |p| 60.0 / p)
+    let (lo, hi) = (i.saturating_sub(4), (i + 4).min(g.beats.len().saturating_sub(1)));
+    if hi > lo { 60.0 * (hi - lo) as f64 / (g.beats[hi] - g.beats[lo]) } else { 0.0 }
 }
 
 // first bar whose 1 is at or after the start time
@@ -174,43 +173,89 @@ fn centered(text: &str, y: f32, size: f32, color: Color) {
     draw_text(text, (screen_width() - dims.width) / 2.0, y, size, color);
 }
 
+// how a row is drawn depends on whether its bar already happened, is playing, or is coming up
+#[derive(Clone, Copy, PartialEq)]
+enum RowState {
+    Past,
+    Now,
+    Next,
+}
+
+fn row_alpha(s: RowState) -> f32 {
+    match s {
+        RowState::Past => 0.25,
+        RowState::Now => 1.0,
+        RowState::Next => 0.5,
+    }
+}
+
+// one beat dot: the playing beat is big, beats already played in this bar stay filled, the 1 is orange
+fn draw_dot(x: f32, y: f32, k: usize, state: RowState, in_bar: Option<usize>) {
+    let playing = state == RowState::Now && in_bar == Some(k);
+    let played = state == RowState::Now && in_bar.is_some_and(|i| i > k);
+    let base = if k == 0 { ORANGE } else { WHITE };
+    let color = match (playing, played, state) {
+        (true, _, _) => base,
+        (_, true, _) => dim(base, 0.5),
+        (_, _, RowState::Past) => Color::from_rgba(40, 40, 48, 255),
+        _ => DARKGRAY,
+    };
+    draw_circle(x, y, if playing { 16.0 } else { 10.0 }, color);
+}
+
+// a row is one bar: the scheme letter, beats 1 to 3 as dots, and the rhyme word sitting on beat 4
+fn draw_row(groups: &[Vec<String>], seed: u64, scheme: &str, bar: usize, y: f32, state: RowState, in_bar: Option<usize>) {
+    let col = |k: usize| screen_width() / 2.0 - 230.0 + k as f32 * 80.0;
+    let letter = letter_for_bar(scheme, bar);
+    let alpha = row_alpha(state);
+    draw_text(&(letter as char).to_string(), col(0) - 70.0, y + 11.0, 32.0, dim(letter_color(letter), alpha));
+    (0..BEATS_PER_BAR - 1).for_each(|k| draw_dot(col(k), y, k, state, in_bar));
+    match word_for_bar(groups, seed, scheme, bar) {
+        Some(word) => {
+            let landing = state == RowState::Now && in_bar == Some(BEATS_PER_BAR - 1);
+            let color = if landing { WHITE } else { dim(letter_color(letter), alpha) };
+            draw_text(word, col(BEATS_PER_BAR - 1) - 12.0, y + 16.0, if landing { 60.0 } else { 48.0 }, color);
+        }
+        None => draw_dot(col(BEATS_PER_BAR - 1), y, BEATS_PER_BAR - 1, state, in_bar),
+    }
+}
+
 fn draw_frame(g: &Grid, groups: &[Vec<String>], seed: u64, scheme: &str, pos: f64, status: &str) {
     clear_background(Color::from_rgba(18, 18, 24, 255));
-    let (w, h) = (screen_width(), screen_height());
+    let h = screen_height();
     let bar = index_at(&g.downbeats, pos);
     // beats since the 1, long bars just keep the last dot lit
     let in_bar = bar.and_then(|b| index_at(&g.beats, pos).map(|i| i.saturating_sub(nearest_index(&g.beats, g.downbeats[b])).min(BEATS_PER_BAR - 1)));
     let first = start_bar(g);
-
-    // four beat dots, the current one lit, the "1" a different color
-    (0..BEATS_PER_BAR).for_each(|k| {
-        let lit = in_bar == Some(k);
-        let color = match (lit, k) { (true, 0) => ORANGE, (true, _) => WHITE, _ => DARKGRAY };
-        draw_circle(w / 2.0 + (k as f32 - 1.5) * 60.0, h * 0.2, if lit { 18.0 } else { 12.0 }, color);
-    });
-
-    // the scheme strip, colored by letter, with the current bar's slot highlighted
-    let slot = bar.filter(|&b| b >= first).map(|b| (b - first) % scheme.len());
-    scheme.bytes().enumerate().for_each(|(k, l)| {
-        let x = w / 2.0 + (k as f32 - 1.5) * 60.0 - 10.0;
-        let color = if slot == Some(k) { letter_color(l) } else { dim(letter_color(l), 0.35) };
-        draw_text(&(l as char).to_string(), x, h * 0.28, if slot == Some(k) { 40.0 } else { 30.0 }, color);
-    });
+    let row_y = |r: usize| h * 0.18 + r as f32 * h * 0.13;
 
     match bar {
+        // the whole 4 bar block of the scheme, one row per bar
         Some(b) if b >= first => {
             let n = b - first;
-            let color_of = |bar: usize| letter_color(letter_for_bar(scheme, bar));
-            centered(&prompt(groups, seed, scheme, n), h * 0.52, 96.0, color_of(n));
-            centered(&prompt(groups, seed, scheme, n + 1), h * 0.67, 40.0, dim(color_of(n + 1), 0.6));
-            if n > 0 { centered(&prompt(groups, seed, scheme, n - 1), h * 0.39, 32.0, dim(color_of(n - 1), 0.3)) }
+            let block = n - n % scheme.len();
+            (0..scheme.len()).for_each(|r| {
+                let state = match (block + r).cmp(&n) {
+                    std::cmp::Ordering::Less => RowState::Past,
+                    std::cmp::Ordering::Equal => RowState::Now,
+                    std::cmp::Ordering::Greater => RowState::Next,
+                };
+                draw_row(groups, seed, scheme, block + r, row_y(r), state, in_bar);
+            });
+            // during the last bar of a block, peek at the first word of the next one
+            if n % scheme.len() == scheme.len() - 1 {
+                centered(&format!("next  {}", prompt(groups, seed, scheme, block + scheme.len())), row_y(4), 26.0, GRAY);
+            }
         }
-        Some(b) => centered(&format!("intro, words in {} bars", first - b), h * 0.52, 48.0, GRAY),
-        None => centered("...", h * 0.52, 48.0, GRAY),
+        Some(b) => {
+            (0..BEATS_PER_BAR).for_each(|k| draw_dot(screen_width() / 2.0 - 120.0 + k as f32 * 80.0, row_y(1), k, RowState::Now, in_bar));
+            centered(&format!("intro, words in {} bars", first - b), row_y(2), 40.0, GRAY);
+        }
+        None => centered("...", row_y(1), 48.0, GRAY),
     }
 
     centered(&format!("{:.1} bpm   {}   {}", local_bpm(g, pos), scheme, status), h - 50.0, 22.0, GRAY);
-    centered("space pause   t tap   left/right shift the 1   up/down move start   [ ] half/double   s scheme   n new words   r reset", h - 20.0, 18.0, DARKGRAY);
+    centered("space pause  t tap  left/right the 1  up/down start  [ ] half/double  s scheme  n words  r reset", h - 20.0, 16.0, DARKGRAY);
 }
 
 // the seek bar spans the window minus room for the time labels on each side

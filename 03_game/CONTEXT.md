@@ -1,6 +1,6 @@
 # 03_game - play a beat with rhyme prompts
 
-One job: play a beat and show one rhyme word per bar, synced to the grid.
+One job: play a beat and show the current 4 bar block, with each bar's rhyme word on its beat 4, synced to the grid.
 
 ## Inputs
 - Working (this run): `../01_analyze/output/<name>/audio.wav`, `../01_analyze/output/<name>/analysis.json`
