@@ -14,8 +14,9 @@ out = root / "02_corpus" / "output"
 
 
 def rhyme_part(phones: list[str]) -> str:
-    # everything from the last stressed vowel onward, stress marks dropped, is what has to match
-    stressed = [i for i, p in enumerate(phones) if p[-1] in "12"] or [i for i, p in enumerate(phones) if p[-1].isdigit()] or [0]
+    # everything from the last primary stressed vowel onward, stress marks dropped, is what has to match
+    # secondary stress is skipped, otherwise "company" (final ee with secondary stress) rhymes with "see"
+    stressed = [i for i, p in enumerate(phones) if p[-1] == "1"] or [i for i, p in enumerate(phones) if p[-1] == "2"] or [i for i, p in enumerate(phones) if p[-1].isdigit()] or [0]
     return " ".join(re.sub(r"\d", "", p) for p in phones[stressed[-1]:])
 
 
