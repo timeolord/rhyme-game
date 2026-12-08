@@ -13,7 +13,7 @@ A quick and dirty freestyle game: drop in your own beat, get a beat grid from it
 | `_shared/` | factory: how words map onto bars |
 | `_tools/` | `links.py` checks every link and input path |
 
-Run everything from the root inside the flake dev shell (`direnv allow` or `nix develop`).
+`./play.fish [beat name]` does the whole thing: analyzes new beats, builds the corpus if missing, starts the game. Run single stages from the root inside the flake dev shell (`direnv allow` or `nix develop`).
 
 ## Route by what just happened
 
