@@ -2,8 +2,15 @@
 
 - 4/4 only. A bar is 4 beats starting on the downbeat ("the 1").
 - One word per bar. The line you rap during a bar should end on that word, ideally landing on beat 4 or the next 1.
-- 4 bars in a row share a rhyme group, then the group changes.
+- Bars come in blocks of 4, and a rhyme scheme gives each bar of the block a letter. Same letter means same rhyme group with a different word, different letters always get different groups, and a new block picks new groups.
+- Schemes, cycled with `s`:
+  - AABB couplets, the default
+  - ABAB alternating
+  - AAAA one rhyme for the whole block
+  - ABBA enclosed, the outer pair rhymes around an inner couplet
+  - XAXA only bars 2 and 4 rhyme, X bars are free with no target word
+- Each letter has its own color (a orange, b blue, x gray), so you can see which bars rhyme together.
 - Words start at the first full bar at or after `start`; bars before it are intro.
 - Within a group only the 12 most common words are used, so prompts stay sayable.
 
-These constants live at the top of `03_game/src/main.rs` (`BEATS_PER_BAR`, `BARS_PER_GROUP`) and in `word_for_bar`.
+These live in `03_game/src/main.rs`: `SCHEMES`, `BEATS_PER_BAR`, `word_for_bar` and `letter_color`. A new scheme is one more 4 letter string in `SCHEMES`.

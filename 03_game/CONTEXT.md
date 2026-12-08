@@ -11,7 +11,7 @@ Do NOT load: `../beats/`, the python scripts.
 ## Process
 1. If either check upstream is missing or `fail`, stop and say which.
 2. Run `cargo run --release --manifest-path 03_game/Cargo.toml -- <name>` from the root.
-3. Controls: space pause, t tap tempo (first tap on the 1, 4 taps minimum, a 2 second gap starts over), left and right shift which beat is the 1, up and down move the start by a bar, n new words, r back to the automatic grid, esc quit.
+3. Controls: space pause, t tap tempo (first tap on the 1, 4 taps minimum, a 2 second gap starts over), left and right shift which beat is the 1, up and down move the start by a bar, s next rhyme scheme (see `../_shared/game_rules.md`), n new words, r back to the automatic grid, esc quit.
 
 ## Outputs
 - none on disk, it's the game

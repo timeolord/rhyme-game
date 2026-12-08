@@ -7,8 +7,10 @@ use macroquad::prelude::*;
 use serde::Deserialize;
 
 const BEATS_PER_BAR: usize = 4;
-const BARS_PER_GROUP: usize = 4;
 const TAP_TIMEOUT: f64 = 2.0;
+
+// one letter per bar in a 4 bar block, same letter means same rhyme group, x is a free bar with no target word
+const SCHEMES: [&str; 5] = ["AABB", "ABAB", "AAAA", "ABBA", "XAXA"];
 
 #[derive(Deserialize)]
 struct Analysis {
@@ -73,12 +75,46 @@ fn mix(x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-// a few bars in a row share a rhyme group, then it switches
-fn word_for_bar(groups: &[Vec<String>], seed: u64, bar: usize) -> &str {
-    let group = &groups[(mix(seed ^ (bar / BARS_PER_GROUP) as u64) % groups.len() as u64) as usize];
-    let pool = group.len().min(12);
-    let offset = mix(seed.wrapping_add(bar as u64 / BARS_PER_GROUP as u64)) as usize;
-    &group[(offset + bar % BARS_PER_GROUP) % pool]
+fn letter_for_bar(scheme: &str, bar: usize) -> u8 {
+    scheme.as_bytes()[bar % scheme.len()]
+}
+
+// each block of bars picks distinct groups per letter: a random start plus a nonzero step keeps a and b apart
+fn group_for(groups: &[Vec<String>], seed: u64, block: usize, letter: u8) -> &[String] {
+    let n = groups.len() as u64;
+    let start = mix(seed ^ block as u64) % n;
+    let step = 1 + mix(seed ^ block as u64 ^ 0x9e3779b97f4a7c15) % (n - 1);
+    &groups[((start + (letter - b'A') as u64 * step) % n) as usize]
+}
+
+// none for a free bar, otherwise the next unused word of that letter's group within the block
+fn word_for_bar<'a>(groups: &'a [Vec<String>], seed: u64, scheme: &str, bar: usize) -> Option<&'a str> {
+    let (block, pos) = (bar / scheme.len(), bar % scheme.len());
+    let letter = letter_for_bar(scheme, bar);
+    (letter != b'X').then(|| {
+        let group = group_for(groups, seed, block, letter);
+        let nth = scheme.as_bytes()[..pos].iter().filter(|&&l| l == letter).count();
+        let offset = mix(seed.wrapping_add(block as u64)) as usize;
+        group[(offset + nth) % group.len().min(12)].as_str()
+    })
+}
+
+fn letter_color(letter: u8) -> Color {
+    match letter {
+        b'A' => ORANGE,
+        b'B' => SKYBLUE,
+        b'C' => LIME,
+        b'D' => PINK,
+        _ => GRAY,
+    }
+}
+
+fn dim(c: Color, by: f32) -> Color {
+    Color { a: by, ..c }
+}
+
+fn prompt(groups: &[Vec<String>], seed: u64, scheme: &str, bar: usize) -> String {
+    word_for_bar(groups, seed, scheme, bar).map_or(String::from("free bar"), String::from)
 }
 
 fn load<T: for<'de> Deserialize<'de>>(path: &str) -> T {
@@ -90,7 +126,7 @@ fn centered(text: &str, y: f32, size: f32, color: Color) {
     draw_text(text, (screen_width() - dims.width) / 2.0, y, size, color);
 }
 
-fn draw_frame(g: &Grid, groups: &[Vec<String>], seed: u64, pos: f64, status: &str) {
+fn draw_frame(g: &Grid, groups: &[Vec<String>], seed: u64, scheme: &str, pos: f64, status: &str) {
     clear_background(Color::from_rgba(18, 18, 24, 255));
     let (w, h) = (screen_width(), screen_height());
     let beat = beat_at(g, pos).filter(|&i| i >= g.bar_phase);
@@ -105,19 +141,28 @@ fn draw_frame(g: &Grid, groups: &[Vec<String>], seed: u64, pos: f64, status: &st
         draw_circle(w / 2.0 + (k as f32 - 1.5) * 60.0, h * 0.2, if lit { 18.0 } else { 12.0 }, color);
     });
 
+    // the scheme strip, colored by letter, with the current bar's slot highlighted
+    let slot = bar.filter(|&b| b >= first).map(|b| (b - first) % scheme.len());
+    scheme.bytes().enumerate().for_each(|(k, l)| {
+        let x = w / 2.0 + (k as f32 - 1.5) * 60.0 - 10.0;
+        let color = if slot == Some(k) { letter_color(l) } else { dim(letter_color(l), 0.35) };
+        draw_text(&(l as char).to_string(), x, h * 0.28, if slot == Some(k) { 40.0 } else { 30.0 }, color);
+    });
+
     match bar {
         Some(b) if b >= first => {
             let n = b - first;
-            centered(word_for_bar(groups, seed, n), h * 0.5, 96.0, WHITE);
-            centered(word_for_bar(groups, seed, n + 1), h * 0.65, 40.0, GRAY);
-            if n > 0 { centered(word_for_bar(groups, seed, n - 1), h * 0.36, 32.0, DARKGRAY) }
+            let color_of = |bar: usize| letter_color(letter_for_bar(scheme, bar));
+            centered(&prompt(groups, seed, scheme, n), h * 0.52, 96.0, color_of(n));
+            centered(&prompt(groups, seed, scheme, n + 1), h * 0.67, 40.0, dim(color_of(n + 1), 0.6));
+            if n > 0 { centered(&prompt(groups, seed, scheme, n - 1), h * 0.39, 32.0, dim(color_of(n - 1), 0.3)) }
         }
-        Some(b) => centered(&format!("intro, words in {} bars", first - b), h * 0.5, 48.0, GRAY),
-        None => centered("...", h * 0.5, 48.0, GRAY),
+        Some(b) => centered(&format!("intro, words in {} bars", first - b), h * 0.52, 48.0, GRAY),
+        None => centered("...", h * 0.52, 48.0, GRAY),
     }
 
-    centered(&format!("{:.1} bpm   {}", g.bpm, status), h - 50.0, 22.0, GRAY);
-    centered("space pause   t tap (first tap on the 1)   left/right shift the 1   up/down move start   n new words   r reset", h - 20.0, 18.0, DARKGRAY);
+    centered(&format!("{:.1} bpm   {}   {}", g.bpm, scheme, status), h - 50.0, 22.0, GRAY);
+    centered("space pause   t tap   left/right shift the 1   up/down move start   s scheme   n new words   r reset", h - 20.0, 18.0, DARKGRAY);
 }
 
 #[macroquad::main("rhyme game")]
@@ -135,6 +180,7 @@ async fn main() {
     let mut taps: Vec<f64> = Vec::new();
     let mut seed: u64 = mix(get_time().to_bits());
     let mut status = String::from("auto grid");
+    let mut scheme: usize = 0;
 
     loop {
         let pos = handle.position();
@@ -160,12 +206,51 @@ async fn main() {
         if is_key_pressed(KeyCode::Up) { grid = shift_start(&grid, 1) }
         if is_key_pressed(KeyCode::Down) { grid = shift_start(&grid, -1) }
         if is_key_pressed(KeyCode::N) { seed = mix(seed) }
+        if is_key_pressed(KeyCode::S) { scheme = (scheme + 1) % SCHEMES.len() }
         if is_key_pressed(KeyCode::R) {
             grid = auto.clone();
             taps.clear();
             status = String::from("auto grid");
         }
-        draw_frame(&grid, &groups, seed, pos, &status);
+        draw_frame(&grid, &groups, seed, SCHEMES[scheme], pos, &status);
         next_frame().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_groups() -> Vec<Vec<String>> {
+        (0..50).map(|g| (0..6).map(|w| format!("{g}_{w}")).collect()).collect()
+    }
+
+    fn group_of(word: &str) -> &str {
+        word.split('_').next().unwrap()
+    }
+
+    // same letter shares a group with distinct words, different letters never share a group
+    fn follows(scheme: &str, seed: u64, block: usize) -> bool {
+        let groups = fake_groups();
+        let bars: Vec<usize> = (block * 4..block * 4 + 4).collect();
+        let words: Vec<Option<&str>> = bars.iter().map(|&b| word_for_bar(&groups, seed, scheme, b)).collect();
+        let pairs = (0..4).flat_map(|i| (i + 1..4).map(move |j| (i, j)));
+        pairs.into_iter().all(|(i, j)| match (scheme.as_bytes()[i], scheme.as_bytes()[j], words[i], words[j]) {
+            (b'X', _, None, _) | (_, b'X', _, None) => true,
+            (a, b, Some(x), Some(y)) if a == b => group_of(x) == group_of(y) && x != y,
+            (_, _, Some(x), Some(y)) => group_of(x) != group_of(y),
+            _ => false,
+        })
+    }
+
+    #[test]
+    fn every_scheme_holds_across_seeds_and_blocks() {
+        assert!(SCHEMES.iter().all(|s| (0..200u64).all(|seed| (0..20).all(|block| follows(s, mix(seed), block)))));
+    }
+
+    #[test]
+    fn free_bars_have_no_word() {
+        let groups = fake_groups();
+        assert!(word_for_bar(&groups, 1, "XAXA", 0).is_none() && word_for_bar(&groups, 1, "XAXA", 1).is_some());
     }
 }
