@@ -30,10 +30,10 @@
         python = pkgs.python3.withPackages (ps: [ beat-this ps.numpy ps.soundfile ps.cmudict ps.wordfreq ]);
 
         # miniquad dlopens these at runtime
-        runtime_libs = with pkgs; [ libGL xorg.libX11 xorg.libXi xorg.libXcursor xorg.libXrandr libxkbcommon alsa-lib ];
+        runtime_libs = with pkgs; [ libGL libx11 libxi libxcursor libxrandr libxkbcommon alsa-lib ];
       in {
         devShells.default = pkgs.mkShell {
-          packages = with pkgs; [ python ffmpeg cargo rustc rustfmt clippy rust-analyzer pkg-config alsa-lib ];
+          packages = with pkgs; [ python ffmpeg cargo rustc rustfmt clippy rust-analyzer pkg-config alsa-lib dbus ];
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtime_libs;
         };
       });
