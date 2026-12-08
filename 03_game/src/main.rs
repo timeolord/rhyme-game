@@ -14,59 +14,107 @@ const SCHEMES: [&str; 5] = ["AABB", "ABAB", "AAAA", "ABBA", "XAXA"];
 
 #[derive(Deserialize)]
 struct Analysis {
-    bpm: f64,
     start: f64,
     duration: f64,
     beats: Vec<f64>,
     downbeats: Vec<f64>,
 }
 
-// a beat grid is the beat times, which beat index is a "1", and when the words begin
+// a beat grid is the beat times, the time of every "1", and when the words begin
+// bars come straight from the downbeat list, so a tempo change or an odd length bar can't push later bars out of place
 #[derive(Clone)]
 struct Grid {
     beats: Vec<f64>,
-    bar_phase: usize,
+    downbeats: Vec<f64>,
     start: f64,
-    bpm: f64,
-}
-
-fn nearest_index(beats: &[f64], t: f64) -> usize {
-    (0..beats.len()).min_by(|&a, &b| (beats[a] - t).abs().total_cmp(&(beats[b] - t).abs())).unwrap_or(0)
 }
 
 fn grid_from_analysis(a: &Analysis) -> Grid {
-    let bar_phase = a.downbeats.first().map_or(0, |&d| nearest_index(&a.beats, d) % BEATS_PER_BAR);
-    Grid { beats: a.beats.clone(), bar_phase, start: a.start, bpm: a.bpm }
+    Grid { beats: a.beats.clone(), downbeats: a.downbeats.clone(), start: a.start }
+}
+
+// index of the last time at or before t, none before the first
+fn index_at(times: &[f64], t: f64) -> Option<usize> {
+    times.partition_point(|&x| x <= t).checked_sub(1)
+}
+
+fn nearest_index(times: &[f64], t: f64) -> usize {
+    let i = times.partition_point(|&x| x < t);
+    [i.saturating_sub(1), i.min(times.len().saturating_sub(1))].into_iter().min_by(|&a, &b| (times[a] - t).abs().total_cmp(&(times[b] - t).abs())).unwrap_or(0)
+}
+
+fn merged(a: Vec<f64>, b: Vec<f64>) -> Vec<f64> {
+    let mut all = [a, b].concat();
+    all.sort_by(f64::total_cmp);
+    all
+}
+
+// points halfway between neighbours, plus one half a gap past the end so the last bar doubles too
+fn midpoints(times: &[f64]) -> Vec<f64> {
+    let tail = times.windows(2).last().map(|w| w[1] + (w[1] - w[0]) / 2.0);
+    times.windows(2).map(|w| (w[0] + w[1]) / 2.0).chain(tail).collect()
+}
+
+// tempo where you are right now, from the median of the nearby beat gaps
+fn local_bpm(g: &Grid, t: f64) -> f64 {
+    let i = index_at(&g.beats, t).unwrap_or(0);
+    let mut gaps: Vec<f64> = g.beats[i.saturating_sub(4)..(i + 5).min(g.beats.len())].windows(2).map(|w| w[1] - w[0]).collect();
+    gaps.sort_by(f64::total_cmp);
+    gaps.get(gaps.len() / 2).map_or(0.0, |p| 60.0 / p)
+}
+
+// first bar whose 1 is at or after the start time
+fn start_bar(g: &Grid) -> usize {
+    g.downbeats.partition_point(|&d| d < g.start - 0.05)
+}
+
+fn shift_start(g: &Grid, bars: i64) -> Grid {
+    let target = (start_bar(g) as i64 + bars).clamp(0, g.downbeats.len() as i64 - 1) as usize;
+    Grid { start: g.downbeats.get(target).copied().unwrap_or(g.start), ..g.clone() }
+}
+
+// moves every 1 by k beats
+fn shift_phase(g: &Grid, k: i64) -> Grid {
+    let moved = |d: f64| usize::try_from(nearest_index(&g.beats, d) as i64 + k).ok().and_then(|i| g.beats.get(i).copied());
+    Grid { downbeats: g.downbeats.iter().filter_map(|&d| moved(d)).collect(), ..g.clone() }
+}
+
+// twice the beats, every old bar becomes two bars
+fn double_time(g: &Grid) -> Grid {
+    Grid { beats: merged(g.beats.clone(), midpoints(&g.beats)), downbeats: merged(g.downbeats.clone(), midpoints(&g.downbeats)), ..g.clone() }
+}
+
+// half the beats, keeping the ones the 1s sit on, every two bars become one
+fn half_time(g: &Grid) -> Grid {
+    let parity = g.downbeats.first().map_or(0, |&d| nearest_index(&g.beats, d) % 2);
+    Grid {
+        beats: g.beats.iter().enumerate().filter(|(i, _)| i % 2 == parity).map(|(_, &b)| b).collect(),
+        downbeats: g.downbeats.iter().step_by(2).copied().collect(),
+        ..g.clone()
+    }
 }
 
 // least squares line through the taps: slope is the period, intercept is where the first tap (the "1") lands
-fn grid_from_taps(taps: &[f64], duration: f64, start: f64) -> Grid {
+fn fit_taps(taps: &[f64]) -> (f64, f64) {
     let n = taps.len() as f64;
     let mean_i = (n - 1.0) / 2.0;
     let mean_t = taps.iter().sum::<f64>() / n;
     let cov = taps.iter().enumerate().map(|(i, t)| (i as f64 - mean_i) * (t - mean_t)).sum::<f64>();
     let var = (0..taps.len()).map(|i| (i as f64 - mean_i).powi(2)).sum::<f64>();
     let period = cov / var;
-    let t0 = mean_t - period * mean_i;
-    let before = (t0 / period).floor() as usize;
-    let beats = (0..).map(|k| t0 + (k as f64 - before as f64) * period).take_while(|&t| t < duration).collect();
-    Grid { beats, bar_phase: before % BEATS_PER_BAR, start, bpm: 60.0 / period }
+    (mean_t - period * mean_i, period)
 }
 
-// beat index at time t, none before the first beat
-fn beat_at(g: &Grid, t: f64) -> Option<usize> {
-    g.beats.partition_point(|&b| b <= t).checked_sub(1)
-}
-
-// index of the first full bar at or after the start time
-fn start_bar(g: &Grid) -> usize {
-    let i = beat_at(g, g.start + 0.05).unwrap_or(0);
-    (i.saturating_sub(g.bar_phase) + BEATS_PER_BAR - 1) / BEATS_PER_BAR
-}
-
-fn shift_start(g: &Grid, bars: i64) -> Grid {
-    let period = 60.0 / g.bpm;
-    Grid { start: (g.start + bars as f64 * BEATS_PER_BAR as f64 * period).max(0.0), ..g.clone() }
+// the tapped tempo replaces the grid from the first tap up to `until`, everything outside that stays as it was
+fn apply_taps(g: &Grid, taps: &[f64], until: f64) -> Grid {
+    let (t0, period) = fit_taps(taps);
+    let fresh: Vec<f64> = (0..).map(|k| t0 + k as f64 * period).take_while(|&t| t < until - period / 2.0).collect();
+    let outside = |v: &[f64]| v.iter().copied().filter(|&t| t < t0 - period / 2.0 || t >= until - period / 2.0).collect::<Vec<_>>();
+    Grid {
+        beats: merged(outside(&g.beats), fresh.clone()),
+        downbeats: merged(outside(&g.downbeats), fresh.iter().step_by(BEATS_PER_BAR).copied().collect()),
+        start: g.start,
+    }
 }
 
 fn mix(x: u64) -> u64 {
@@ -129,9 +177,9 @@ fn centered(text: &str, y: f32, size: f32, color: Color) {
 fn draw_frame(g: &Grid, groups: &[Vec<String>], seed: u64, scheme: &str, pos: f64, status: &str) {
     clear_background(Color::from_rgba(18, 18, 24, 255));
     let (w, h) = (screen_width(), screen_height());
-    let beat = beat_at(g, pos).filter(|&i| i >= g.bar_phase);
-    let bar = beat.map(|i| (i - g.bar_phase) / BEATS_PER_BAR);
-    let in_bar = beat.map(|i| (i - g.bar_phase) % BEATS_PER_BAR);
+    let bar = index_at(&g.downbeats, pos);
+    // beats since the 1, long bars just keep the last dot lit
+    let in_bar = bar.and_then(|b| index_at(&g.beats, pos).map(|i| i.saturating_sub(nearest_index(&g.beats, g.downbeats[b])).min(BEATS_PER_BAR - 1)));
     let first = start_bar(g);
 
     // four beat dots, the current one lit, the "1" a different color
@@ -161,8 +209,8 @@ fn draw_frame(g: &Grid, groups: &[Vec<String>], seed: u64, scheme: &str, pos: f6
         None => centered("...", h * 0.52, 48.0, GRAY),
     }
 
-    centered(&format!("{:.1} bpm   {}   {}", g.bpm, scheme, status), h - 50.0, 22.0, GRAY);
-    centered("space pause   t tap   left/right shift the 1   up/down move start   s scheme   n new words   r reset", h - 20.0, 18.0, DARKGRAY);
+    centered(&format!("{:.1} bpm   {}   {}", local_bpm(g, pos), scheme, status), h - 50.0, 22.0, GRAY);
+    centered("space pause   t tap   left/right shift the 1   up/down move start   [ ] half/double   s scheme   n new words   r reset", h - 20.0, 18.0, DARKGRAY);
 }
 
 // the seek bar spans the window minus room for the time labels on each side
@@ -213,6 +261,10 @@ async fn main() {
     let auto = grid_from_analysis(&analysis);
     let mut grid = auto.clone();
     let mut taps: Vec<f64> = Vec::new();
+    // each tap session starts from a snapshot, and earlier tapped regions are fenced off by their start times
+    let mut tap_base = grid.clone();
+    let mut anchors: Vec<f64> = Vec::new();
+    let mut anchors_base: Vec<f64> = Vec::new();
     let mut seed: u64 = mix(get_time().to_bits());
     let mut status = String::from("auto grid");
     let mut scheme: usize = 0;
@@ -240,16 +292,24 @@ async fn main() {
         }
         if is_key_pressed(KeyCode::T) {
             if taps.last().is_some_and(|&l| (pos - l).abs() > TAP_TIMEOUT) { taps.clear() }
+            if taps.is_empty() {
+                tap_base = grid.clone();
+                anchors_base = anchors.clone();
+            }
             taps.push(pos);
             if taps.len() >= 4 {
-                grid = grid_from_taps(&taps, analysis.duration, grid.start);
-                status = format!("tapped grid ({} taps)", taps.len());
+                let until = anchors_base.iter().copied().filter(|&a| a > taps[0] + 0.1).fold(analysis.duration, f64::min);
+                grid = apply_taps(&tap_base, &taps, until);
+                anchors = [anchors_base.clone(), vec![fit_taps(&taps).0]].concat();
+                status = format!("tapped {}-{} ({} taps)", clock(taps[0]), clock(until), taps.len());
             } else {
                 status = format!("tapping {}/4", taps.len());
             }
         }
-        if is_key_pressed(KeyCode::Right) { grid.bar_phase = (grid.bar_phase + 1) % BEATS_PER_BAR }
-        if is_key_pressed(KeyCode::Left) { grid.bar_phase = (grid.bar_phase + BEATS_PER_BAR - 1) % BEATS_PER_BAR }
+        if is_key_pressed(KeyCode::Right) { grid = shift_phase(&grid, 1) }
+        if is_key_pressed(KeyCode::Left) { grid = shift_phase(&grid, -1) }
+        if is_key_pressed(KeyCode::LeftBracket) { grid = half_time(&grid) }
+        if is_key_pressed(KeyCode::RightBracket) { grid = double_time(&grid) }
         if is_key_pressed(KeyCode::Up) { grid = shift_start(&grid, 1) }
         if is_key_pressed(KeyCode::Down) { grid = shift_start(&grid, -1) }
         if is_key_pressed(KeyCode::N) { seed = mix(seed) }
@@ -257,6 +317,7 @@ async fn main() {
         if is_key_pressed(KeyCode::R) {
             grid = auto.clone();
             taps.clear();
+            anchors.clear();
             status = String::from("auto grid");
         }
         draw_frame(&grid, &groups, seed, SCHEMES[scheme], pos, &status);
@@ -300,5 +361,38 @@ mod tests {
     fn free_bars_have_no_word() {
         let groups = fake_groups();
         assert!(word_for_bar(&groups, 1, "XAXA", 0).is_none() && word_for_bar(&groups, 1, "XAXA", 1).is_some());
+    }
+
+    fn even_grid(n: usize) -> Grid {
+        let beats: Vec<f64> = (0..n).map(|i| i as f64 * 0.5).collect();
+        Grid { downbeats: beats.iter().step_by(4).copied().collect(), beats, start: 0.0 }
+    }
+
+    #[test]
+    fn half_then_double_round_trips() {
+        let g = even_grid(64);
+        let back = double_time(&half_time(&g));
+        assert_eq!(half_time(&g).beats.len(), 32);
+        assert_eq!(half_time(&g).downbeats.len(), 8);
+        assert_eq!(back.downbeats, g.downbeats);
+    }
+
+    #[test]
+    fn taps_only_change_their_region() {
+        let g = even_grid(64);
+        // tap a slower tempo from 10s, fenced at 20s
+        let tapped = apply_taps(&g, &[10.0, 10.6, 11.2, 11.8], 20.0);
+        let before = |v: &[f64]| v.iter().copied().filter(|&t| t < 9.9).collect::<Vec<_>>();
+        let after = |v: &[f64]| v.iter().copied().filter(|&t| t >= 20.0).collect::<Vec<_>>();
+        assert_eq!(before(&tapped.beats), before(&g.beats));
+        assert_eq!(after(&tapped.beats), after(&g.beats));
+        assert!(tapped.beats.iter().any(|&t| (t - 10.6).abs() < 1e-9));
+        assert!(tapped.downbeats.iter().any(|&t| (t - 12.4).abs() < 1e-9));
+    }
+
+    #[test]
+    fn shifting_the_one_moves_every_bar() {
+        let g = even_grid(32);
+        assert_eq!(shift_phase(&g, 1).downbeats, vec![0.5, 2.5, 4.5, 6.5, 8.5, 10.5, 12.5, 14.5]);
     }
 }
