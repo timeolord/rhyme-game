@@ -1,9 +1,11 @@
-# rhyme schemes for the game's dropdown, read when the game starts, so no rebuild is needed
+# rhyme schemes for the game's dropdown and the editor's templates, read when the game starts
+# the editor (e in game) saves here too, replacing a line with the same name
 # one per line: the pattern, then an optional name
-# each letter is one bar, same letter rhymes, different letters never share a stressed vowel, X is a free bar with no word
-# a pattern can be any length, its length is how many bars a block lasts before new rhymes are picked
-AABB couplets
-ABAB alternating
-AAAA monorhyme
-ABBA enclosed
-XAXA even bars rhyme
+# a pattern is one group of 4 cells per bar, split by /, one cell per beat: a letter is a rhyme word on that beat, . is empty
+# same letter rhymes, different letters never share a stressed vowel
+# a short form like AABB also works and puts each letter on beat 4
+...A/...A/...B/...B couplets
+...A/...B/...A/...B alternating
+...A/...A/...A/...A monorhyme
+...A/...B/...B/...A enclosed
+..../...A/..../...A even bars rhyme
