@@ -16,13 +16,18 @@ if test (count $audio) -eq 0
     exit 1
 end
 
-# only analyze beats that have no analysis yet, delete a beat's output folder to redo it
-set new (for f in $audio; test -e 01_analyze/output/(path basename --no-extension $f)/analysis.json; or echo $f; end)
+# true when the output is missing or older than the script that makes it
+function stale -a script output
+    not test -e $output; or test (path mtime $script) -gt (path mtime $output)
+end
+
+# only analyze beats with no analysis, or one older than analyze.py; delete a beat's output folder to force a redo
+set new (for f in $audio; stale 01_analyze/analyze.py 01_analyze/output/(path basename --no-extension $f)/analysis.json; and echo $f; end)
 if test (count $new) -gt 0
     python 01_analyze/analyze.py $new; or exit 1
 end
 
-if not test -e 02_corpus/output/rhymes.json
+if stale 02_corpus/build_rhymes.py 02_corpus/output/rhymes.json
     python 02_corpus/build_rhymes.py; or exit 1
 end
 
