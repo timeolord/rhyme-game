@@ -126,23 +126,41 @@ fn letter_for_bar(scheme: &str, bar: usize) -> u8 {
     scheme.as_bytes()[bar % scheme.len()]
 }
 
-// each block of bars picks distinct groups per letter: a random start plus a nonzero step keeps a and b apart
-fn group_for(groups: &[Vec<String>], seed: u64, block: usize, letter: u8) -> &[String] {
-    let n = groups.len() as u64;
-    let start = mix(seed ^ block as u64) % n;
-    let step = 1 + mix(seed ^ block as u64 ^ 0x9e3779b97f4a7c15) % (n - 1);
-    &groups[((start + (letter - b'A') as u64 * step) % n) as usize]
+// a set of rhyming words and the phonemes they share, from the last stressed vowel on
+#[derive(Deserialize)]
+struct Group {
+    key: String,
+    words: Vec<String>,
+}
+
+fn vowel(g: &Group) -> &str {
+    g.key.split(' ').next().unwrap_or("")
+}
+
+// each block picks a group per letter in order, walking from a random spot past any group whose stressed vowel
+// an earlier letter already took, so a and b never rhyme or slant rhyme by accident
+fn group_for(groups: &[Group], seed: u64, block: usize, letter: u8) -> &Group {
+    let n = groups.len();
+    let start = (mix(seed ^ block as u64) % n as u64) as usize;
+    let step = 1 + (mix(seed ^ block as u64 ^ 0x9e3779b97f4a7c15) % (n as u64 - 1)) as usize;
+    let picks = (0..=(letter - b'A') as usize).fold(Vec::<usize>::new(), |picked, l| {
+        let first = (start + l * step) % n;
+        let free = |i: &usize| picked.iter().all(|&p| vowel(&groups[p]) != vowel(&groups[*i]));
+        let pick = (0..n).map(|j| (first + j) % n).find(free).unwrap_or(first);
+        [picked, vec![pick]].concat()
+    });
+    &groups[picks[picks.len() - 1]]
 }
 
 // none for a free bar, otherwise the next unused word of that letter's group within the block
-fn word_for_bar<'a>(groups: &'a [Vec<String>], seed: u64, scheme: &str, bar: usize) -> Option<&'a str> {
+fn word_for_bar<'a>(groups: &'a [Group], seed: u64, scheme: &str, bar: usize) -> Option<&'a str> {
     let (block, pos) = (bar / scheme.len(), bar % scheme.len());
     let letter = letter_for_bar(scheme, bar);
     (letter != b'X').then(|| {
-        let group = group_for(groups, seed, block, letter);
+        let words = &group_for(groups, seed, block, letter).words;
         let nth = scheme.as_bytes()[..pos].iter().filter(|&&l| l == letter).count();
         let offset = mix(seed.wrapping_add(block as u64)) as usize;
-        group[(offset + nth) % group.len().min(12)].as_str()
+        words[(offset + nth) % words.len().min(12)].as_str()
     })
 }
 
@@ -199,7 +217,7 @@ fn draw_dot(x: f32, y: f32, k: usize, now: bool, in_bar: Option<usize>, alpha: f
 }
 
 // a row is one bar: scheme letter, beats 1 to 3 as dots, the rhyme word on beat 4; intro bars are just four dots
-fn draw_row(groups: &[Vec<String>], seed: u64, scheme: &str, word_bar: Option<usize>, y: f32, alpha: f32, now: bool, in_bar: Option<usize>) {
+fn draw_row(groups: &[Group], seed: u64, scheme: &str, word_bar: Option<usize>, y: f32, alpha: f32, now: bool, in_bar: Option<usize>) {
     let col = |k: usize| screen_width() / 2.0 - 230.0 + k as f32 * 80.0;
     (0..BEATS_PER_BAR - 1).for_each(|k| draw_dot(col(k), y, k, now, in_bar, alpha));
     let last = BEATS_PER_BAR - 1;
@@ -219,7 +237,7 @@ fn draw_row(groups: &[Vec<String>], seed: u64, scheme: &str, word_bar: Option<us
     }
 }
 
-fn draw_frame(g: &Grid, groups: &[Vec<String>], seed: u64, scheme: &str, pos: f64, status: &str) {
+fn draw_frame(g: &Grid, groups: &[Group], seed: u64, scheme: &str, pos: f64, status: &str) {
     clear_background(Color::from_rgba(18, 18, 24, 255));
     let h = screen_height();
     let bar = index_at(&g.downbeats, pos);
@@ -301,7 +319,7 @@ async fn main() {
     let args: Vec<String> = std::env::args().collect();
     let name = args.get(1).expect("usage: rhyme_game <beat name> [--snap <out dir> <seconds>...], see 01_analyze/output/");
     let analysis: Analysis = load(&format!("01_analyze/output/{name}/analysis.json"));
-    let groups: Vec<Vec<String>> = load("02_corpus/output/rhymes.json");
+    let groups: Vec<Group> = load("02_corpus/output/rhymes.json");
 
     // snapshot mode: draw the frame at each given song time to a png, no audio, fixed words, then exit
     if args.get(2).is_some_and(|a| a == "--snap") {
@@ -404,15 +422,22 @@ async fn main() {
 mod tests {
     use super::*;
 
-    fn fake_groups() -> Vec<Vec<String>> {
-        (0..50).map(|g| (0..6).map(|w| format!("{g}_{w}")).collect()).collect()
+    // 50 groups over only 5 vowels, so accidental vowel clashes would be common without the rule
+    const VOWELS: [&str; 5] = ["AA", "EY", "IY", "OW", "UW"];
+
+    fn fake_groups() -> Vec<Group> {
+        (0..50).map(|g| Group { key: format!("{} T", VOWELS[g % 5]), words: (0..6).map(|w| format!("{g}_{w}")).collect() }).collect()
     }
 
     fn group_of(word: &str) -> &str {
         word.split('_').next().unwrap()
     }
 
-    // same letter shares a group with distinct words, different letters never share a group
+    fn vowel_of(word: &str) -> usize {
+        group_of(word).parse::<usize>().unwrap() % 5
+    }
+
+    // same letter shares a group with distinct words, different letters never share a group or a stressed vowel
     fn follows(scheme: &str, seed: u64, block: usize) -> bool {
         let groups = fake_groups();
         let bars: Vec<usize> = (block * 4..block * 4 + 4).collect();
@@ -421,7 +446,7 @@ mod tests {
         pairs.into_iter().all(|(i, j)| match (scheme.as_bytes()[i], scheme.as_bytes()[j], words[i], words[j]) {
             (b'X', _, None, _) | (_, b'X', _, None) => true,
             (a, b, Some(x), Some(y)) if a == b => group_of(x) == group_of(y) && x != y,
-            (_, _, Some(x), Some(y)) => group_of(x) != group_of(y),
+            (_, _, Some(x), Some(y)) => group_of(x) != group_of(y) && vowel_of(x) != vowel_of(y),
             _ => false,
         })
     }
