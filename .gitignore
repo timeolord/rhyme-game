@@ -1,0 +1,7 @@
+.direnv/
+03_game/target/
+beats/*
+!beats/CONTEXT.md
+01_analyze/output/
+02_corpus/output/
+__pycache__/
