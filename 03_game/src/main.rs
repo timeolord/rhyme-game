@@ -9,8 +9,22 @@ use serde::Deserialize;
 const BEATS_PER_BAR: usize = 4;
 const TAP_TIMEOUT: f64 = 2.0;
 
-// one letter per bar in a 4 bar block, same letter means same rhyme group, x is a free bar with no target word
-const SCHEMES: [&str; 5] = ["AABB", "ABAB", "AAAA", "ABBA", "XAXA"];
+// a rhyme scheme from _shared/schemes.txt: one letter per bar, same letter rhymes, x is a free bar with no word
+struct Scheme {
+    pattern: String,
+    name: String,
+}
+
+// one scheme per line, pattern then an optional name; blank lines, comments and malformed patterns are skipped
+fn parse_schemes(text: &str) -> Vec<Scheme> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.split_once(char::is_whitespace).unwrap_or((l, "")))
+        .filter(|(p, _)| p.bytes().all(|b| b.is_ascii_uppercase()))
+        .map(|(p, n)| Scheme { pattern: p.to_string(), name: n.trim().to_string() })
+        .collect()
+}
 
 #[derive(Deserialize)]
 struct Analysis {
@@ -170,6 +184,8 @@ fn letter_color(letter: u8) -> Color {
         b'B' => SKYBLUE,
         b'C' => LIME,
         b'D' => PINK,
+        b'E' => YELLOW,
+        b'F' => VIOLET,
         _ => GRAY,
     }
 }
@@ -280,6 +296,49 @@ fn smooth_clock(prev: f64, audio: f64, dt: f64, playing: bool) -> f64 {
     }
 }
 
+// the scheme dropdown in the top right: a button showing the current scheme, and a list under it while open
+fn dropdown_button() -> Rect {
+    Rect::new(screen_width() - 250.0, 14.0, 236.0, 32.0)
+}
+
+fn dropdown_item(i: usize) -> Rect {
+    let b = dropdown_button();
+    Rect::new(b.x, b.y + b.h * (i + 1) as f32, b.w, b.h)
+}
+
+// a click toggles the list on the button, picks a scheme on an item, and closes the list anywhere else
+fn dropdown_click(open: bool, selected: usize, count: usize, mouse: Vec2) -> (bool, usize) {
+    match (dropdown_button().contains(mouse), open) {
+        (true, _) => (!open, selected),
+        (false, true) => (false, (0..count).find(|&i| dropdown_item(i).contains(mouse)).unwrap_or(selected)),
+        (false, false) => (false, selected),
+    }
+}
+
+fn draw_scheme_label(s: &Scheme, r: Rect) {
+    s.pattern.bytes().enumerate().for_each(|(i, l)| { draw_text(&(l as char).to_string(), r.x + 12.0 + i as f32 * 14.0, r.y + 22.0, 22.0, letter_color(l)); });
+    draw_text(&s.name, r.x + 24.0 + s.pattern.len() as f32 * 14.0, r.y + 21.0, 20.0, GRAY);
+}
+
+fn draw_dropdown(schemes: &[Scheme], selected: usize, open: bool, mouse: Vec2) {
+    let (bg, hover, edge) = (Color::from_rgba(30, 30, 40, 255), Color::from_rgba(48, 48, 62, 255), Color::from_rgba(70, 70, 86, 255));
+    let b = dropdown_button();
+    draw_rectangle(b.x, b.y, b.w, b.h, if b.contains(mouse) || open { hover } else { bg });
+    draw_rectangle_lines(b.x, b.y, b.w, b.h, 1.0, edge);
+    draw_scheme_label(&schemes[selected], b);
+    draw_text(if open { "^" } else { "v" }, b.x + b.w - 20.0, b.y + 21.0, 20.0, GRAY);
+    if open {
+        schemes.iter().enumerate().for_each(|(i, s)| {
+            let r = dropdown_item(i);
+            draw_rectangle(r.x, r.y, r.w, r.h, if r.contains(mouse) { hover } else { bg });
+            if i == selected { draw_rectangle(r.x, r.y, 3.0, r.h, ORANGE) }
+            draw_scheme_label(s, r);
+        });
+        let last = dropdown_item(schemes.len() - 1);
+        draw_rectangle_lines(b.x, b.y, b.w, last.y + last.h - b.y, 1.0, edge);
+    }
+}
+
 // the seek bar spans the window minus room for the time labels on each side
 struct SeekBar {
     x: f32,
@@ -320,17 +379,27 @@ async fn main() {
     let name = args.get(1).expect("usage: rhyme_game <beat name> [--snap <out dir> <seconds>...], see 01_analyze/output/");
     let analysis: Analysis = load(&format!("01_analyze/output/{name}/analysis.json"));
     let groups: Vec<Group> = load("02_corpus/output/rhymes.json");
+    let schemes = parse_schemes(&std::fs::read_to_string("_shared/schemes.txt").expect("_shared/schemes.txt"));
+    assert!(!schemes.is_empty(), "_shared/schemes.txt has no valid schemes");
 
     // snapshot mode: draw the frame at each given song time to a png, no audio, fixed words, then exit
     if args.get(2).is_some_and(|a| a == "--snap") {
         let out = args.get(3).expect("--snap needs an output dir");
         let grid = grid_from_analysis(&analysis);
         for t in args[4..].iter().map(|t| t.parse::<f64>().expect("snapshot times are seconds")) {
-            draw_frame(&grid, &groups, 1, SCHEMES[0], t, "snapshot");
+            draw_frame(&grid, &groups, 1, &schemes[0].pattern, t, "snapshot");
             draw_seek_bar(&seek_bar(), &grid, t, analysis.duration, false);
+            draw_dropdown(&schemes, 0, false, vec2(-1.0, -1.0));
             get_screen_data().export_png(&format!("{out}/{t:.2}.png"));
             next_frame().await;
         }
+        // one more frame with the scheme list open, hovering the second entry
+        let t = args.get(4).and_then(|t| t.parse::<f64>().ok()).unwrap_or(0.0);
+        draw_frame(&grid, &groups, 1, &schemes[0].pattern, t, "snapshot");
+        draw_seek_bar(&seek_bar(), &grid, t, analysis.duration, false);
+        draw_dropdown(&schemes, 0, true, dropdown_item(1).center());
+        get_screen_data().export_png(&format!("{out}/menu.png"));
+        next_frame().await;
         return;
     }
 
@@ -349,6 +418,7 @@ async fn main() {
     let mut seed: u64 = mix(get_time().to_bits());
     let mut status = String::from("auto grid");
     let mut scheme: usize = 0;
+    let mut menu_open = false;
     // while dragging, the knob position is a preview and the actual seek happens on release
     let mut drag: Option<f64> = None;
     // the smoothed song time the screen follows, and the wall clock of the last frame
@@ -358,7 +428,12 @@ async fn main() {
     loop {
         let bar = seek_bar();
         let mouse = mouse_position();
-        if is_mouse_button_pressed(MouseButton::Left) && on_seek_bar(&bar, mouse) || drag.is_some() && is_mouse_button_down(MouseButton::Left) {
+        // the dropdown gets clicks first, so a click on the open list never reaches the seek bar
+        let menu_click = is_mouse_button_pressed(MouseButton::Left) && (menu_open || dropdown_button().contains(mouse.into()));
+        if menu_click {
+            (menu_open, scheme) = dropdown_click(menu_open, scheme, schemes.len(), mouse.into());
+        }
+        if !menu_click && is_mouse_button_pressed(MouseButton::Left) && on_seek_bar(&bar, mouse) || drag.is_some() && is_mouse_button_down(MouseButton::Left) {
             drag = Some(seek_time(&bar, mouse.0, analysis.duration));
         }
         if let Some(t) = drag.filter(|_| is_mouse_button_released(MouseButton::Left)) {
@@ -400,7 +475,7 @@ async fn main() {
         if is_key_pressed(KeyCode::Up) { grid = shift_start(&grid, 1) }
         if is_key_pressed(KeyCode::Down) { grid = shift_start(&grid, -1) }
         if is_key_pressed(KeyCode::N) { seed = mix(seed) }
-        if is_key_pressed(KeyCode::S) { scheme = (scheme + 1) % SCHEMES.len() }
+        if is_key_pressed(KeyCode::S) { scheme = (scheme + 1) % schemes.len() }
         if is_key_pressed(KeyCode::R) {
             handle.seek_to(0.0);
             handle.resume(Tween::default());
@@ -412,8 +487,9 @@ async fn main() {
             anchors.clear();
             status = String::from("auto grid");
         }
-        draw_frame(&grid, &groups, seed, SCHEMES[scheme], pos, &status);
+        draw_frame(&grid, &groups, seed, &schemes[scheme].pattern, pos, &status);
         draw_seek_bar(&bar, &grid, pos, analysis.duration, drag.is_some());
+        draw_dropdown(&schemes, scheme, menu_open, mouse.into());
         next_frame().await
     }
 }
@@ -423,10 +499,10 @@ mod tests {
     use super::*;
 
     // 50 groups over only 5 vowels, so accidental vowel clashes would be common without the rule
-    const VOWELS: [&str; 5] = ["AA", "EY", "IY", "OW", "UW"];
+    const VOWELS: [&str; 6] = ["AA", "EY", "IY", "OW", "UW", "AY"];
 
     fn fake_groups() -> Vec<Group> {
-        (0..50).map(|g| Group { key: format!("{} T", VOWELS[g % 5]), words: (0..6).map(|w| format!("{g}_{w}")).collect() }).collect()
+        (0..50).map(|g| Group { key: format!("{} T", VOWELS[g % VOWELS.len()]), words: (0..6).map(|w| format!("{g}_{w}")).collect() }).collect()
     }
 
     fn group_of(word: &str) -> &str {
@@ -434,15 +510,15 @@ mod tests {
     }
 
     fn vowel_of(word: &str) -> usize {
-        group_of(word).parse::<usize>().unwrap() % 5
+        group_of(word).parse::<usize>().unwrap() % VOWELS.len()
     }
 
     // same letter shares a group with distinct words, different letters never share a group or a stressed vowel
     fn follows(scheme: &str, seed: u64, block: usize) -> bool {
         let groups = fake_groups();
-        let bars: Vec<usize> = (block * 4..block * 4 + 4).collect();
-        let words: Vec<Option<&str>> = bars.iter().map(|&b| word_for_bar(&groups, seed, scheme, b)).collect();
-        let pairs = (0..4).flat_map(|i| (i + 1..4).map(move |j| (i, j)));
+        let len = scheme.len();
+        let words: Vec<Option<&str>> = (block * len..block * len + len).map(|b| word_for_bar(&groups, seed, scheme, b)).collect();
+        let pairs = (0..len).flat_map(|i| (i + 1..len).map(move |j| (i, j)));
         pairs.into_iter().all(|(i, j)| match (scheme.as_bytes()[i], scheme.as_bytes()[j], words[i], words[j]) {
             (b'X', _, None, _) | (_, b'X', _, None) => true,
             (a, b, Some(x), Some(y)) if a == b => group_of(x) == group_of(y) && x != y,
@@ -453,7 +529,18 @@ mod tests {
 
     #[test]
     fn every_scheme_holds_across_seeds_and_blocks() {
-        assert!(SCHEMES.iter().all(|s| (0..200u64).all(|seed| (0..20).all(|block| follows(s, mix(seed), block)))));
+        let schemes = parse_schemes(include_str!("../../_shared/schemes.txt"));
+        assert!(!schemes.is_empty());
+        assert!(schemes.iter().all(|s| (0..200u64).all(|seed| (0..20).all(|block| follows(&s.pattern, mix(seed), block)))));
+        // longer patterns with more letters hold too
+        assert!(["AABBCCDD", "ABCABC"].iter().all(|s| (0..200u64).all(|seed| (0..20).all(|block| follows(s, mix(seed), block)))));
+    }
+
+    #[test]
+    fn schemes_file_parsing() {
+        let s = parse_schemes("# comment\n\nAABB couplets\nabab lowercase is skipped\nXAXA\nAB-AB not a pattern\n");
+        let got: Vec<(&str, &str)> = s.iter().map(|s| (s.pattern.as_str(), s.name.as_str())).collect();
+        assert_eq!(got, vec![("AABB", "couplets"), ("XAXA", "")]);
     }
 
     #[test]

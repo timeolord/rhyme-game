@@ -1,0 +1,9 @@
+# rhyme schemes for the game's dropdown, read when the game starts, so no rebuild is needed
+# one per line: the pattern, then an optional name
+# each letter is one bar, same letter rhymes, different letters never share a stressed vowel, X is a free bar with no word
+# a pattern can be any length, its length is how many bars a block lasts before new rhymes are picked
+AABB couplets
+ABAB alternating
+AAAA monorhyme
+ABBA enclosed
+XAXA even bars rhyme
