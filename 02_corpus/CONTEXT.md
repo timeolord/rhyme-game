@@ -9,7 +9,7 @@ Do NOT load: `../beats/`, `../01_analyze/`.
 
 ## Process
 1. Run `python 02_corpus/build_rhymes.py [min_zipf]` (default 3.5, raise it for easier words, lower it for more).
-2. The rhyme key is the phonemes from the last stressed vowel to the end, stress marks dropped. Groups smaller than 3 are dropped, words inside a group are sorted most common first.
+2. Only alphabetic words of 3 letters or more are kept. The rhyme key is the phonemes from the last primary stressed vowel to the end (secondary stress only as a fallback), stress marks dropped. Groups smaller than 3 are dropped, words inside a group are sorted most common first.
 
 ## Outputs
 - `output/rhymes.json`: a list of groups, each a list of words
