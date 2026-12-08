@@ -1,0 +1,18 @@
+# 02_corpus - cmudict to rhyme groups
+
+One job: group common English words by what has to match for a perfect rhyme.
+
+## Inputs
+- Reference (every run): the `cmudict` and `wordfreq` python packages, both bundled by the flake
+
+Do NOT load: `../beats/`, `../01_analyze/`.
+
+## Process
+1. Run `python 02_corpus/build_rhymes.py [min_zipf]` (default 3.5, raise it for easier words, lower it for more).
+2. The rhyme key is the phonemes from the last stressed vowel to the end, stress marks dropped. Groups smaller than 3 are dropped, words inside a group are sorted most common first.
+
+## Outputs
+- `output/rhymes.json`: a list of groups, each a list of words
+
+## Check
+`build_rhymes.py` writes `output/check.md`: `pass` when there are at least 200 groups. Skim the printed sample for junk.
