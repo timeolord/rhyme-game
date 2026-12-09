@@ -141,27 +141,54 @@ fn diffs(v: &[f64]) -> Vec<f64> {
     v.windows(2).map(|w| w[1] - w[0]).collect()
 }
 
-// the octave fix from analyze.py: drop beats that come too soon, fill gaps that are whole multiples of a running period
+// walk one period at a time and snap to a detection only when it lands close to where the beat should be,
+// otherwise place the beat where it should be, so doubled, missing or shifted detections can't knock the grid off.
+// returns the grid and how many detections it agreed with
+fn track(beats: &[f64], anchor: f64, period: f64) -> (Vec<f64>, usize) {
+    let last = beats[beats.len() - 1];
+    let mut kept = vec![anchor];
+    let (mut hits, mut period) = (0, period);
+    while kept[kept.len() - 1] + 0.5 * period < last {
+        let expected = kept[kept.len() - 1] + period;
+        let i = beats.partition_point(|&b| b < expected);
+        let nearest = beats[i.saturating_sub(1)..(i + 1).min(beats.len())]
+            .iter()
+            .copied()
+            .reduce(|a, b| if (b - expected).abs() < (a - expected).abs() { b } else { a })
+            .unwrap_or(expected);
+        let hit = (nearest - expected).abs() < 0.15 * period;
+        kept.push(if hit { nearest } else { expected });
+        hits += hit as usize;
+        // the period is the slope over the last 32 beats, slow enough to ride out shifts and still follow tempo changes
+        let n = kept.len().min(33);
+        if n > 8 {
+            period = (kept[kept.len() - 1] - kept[kept.len() - n]) / (n - 1) as f64;
+        }
+    }
+    (kept, hits)
+}
+
+fn track_both(beats: &[f64], negated: &[f64], anchor: f64, period: f64) -> (Vec<f64>, usize) {
+    let ((forward, a), (backward, b)) = (track(beats, anchor, period), track(negated, -anchor, period));
+    (backward[1..].iter().rev().map(|x| -x).chain(forward).collect(), a + b)
+}
+
+// the octave fix from analyze.py: the tracker flips octave in half time sections and sometimes slides a 16th off,
+// so track out from every 4th detection and keep the grid that agrees with the most detections
 pub fn normalize_beats(beats: &[f64]) -> Vec<f64> {
-    let first = match beats.first() {
-        Some(&b) => b,
-        None => return Vec::new(),
-    };
-    beats[1..]
+    if beats.len() < 2 {
+        return beats.to_vec();
+    }
+    let period = median(&diffs(beats));
+    let negated: Vec<f64> = beats.iter().rev().map(|b| -b).collect();
+    beats
         .iter()
-        .fold((vec![first], median(&diffs(beats))), |(mut kept, period), &b| {
-            let gap = b - kept[kept.len() - 1];
-            if gap < 0.6 * period {
-                return (kept, period);
-            }
-            // python's round goes half to even
-            let steps = ((gap / period).round_ties_even() as usize).max(1);
-            let last = kept[kept.len() - 1];
-            kept.extend((1..=steps).map(|k| last + gap * k as f64 / steps as f64));
-            let period = median(&diffs(&kept[kept.len().saturating_sub(17)..]));
-            (kept, period)
-        })
-        .0
+        .step_by(4)
+        .map(|&a| track_both(beats, &negated, a, period))
+        // the first best one, like python's max
+        .min_by_key(|r| std::cmp::Reverse(r.1))
+        .map(|(grid, _)| grid.into_iter().filter(|&b| b >= 0.0).collect())
+        .unwrap_or_default()
 }
 
 // a value only takes over once it repeats hold times in a row
@@ -189,6 +216,10 @@ pub fn rebuild_downbeats(beats: &[f64], downbeats: &[f64]) -> Vec<f64> {
             if (beats[i - 1] - d).abs() < (beats[i] - d).abs() { i - 1 } else { i }
         })
         .collect();
+    // downbeats far from any grid beat came from a stretch where the tracker slid off, so they say nothing about the bar
+    let tolerance = 0.15 * median(&diffs(beats));
+    let close: Vec<usize> = idx.iter().zip(downbeats).filter(|&(&i, &d)| (beats[i] - d).abs() < tolerance).map(|(&i, _)| i).collect();
+    let idx = if close.is_empty() { idx } else { close };
     let phases = sticky(&idx.iter().map(|i| i % 4).collect::<Vec<_>>(), 3);
     (0..beats.len())
         .filter(|&i| {
@@ -269,5 +300,14 @@ mod tests {
         let out = normalize_beats(&flipped);
         assert_eq!(out.len(), 96);
         assert!(out.iter().zip(&full).all(|(a, b)| (a - b).abs() < 1e-9));
+    }
+
+    #[test]
+    fn a_stretch_slid_a_16th_off_stays_on_the_grid() {
+        let full: Vec<f64> = (0..96).map(|i| i as f64 * 0.74).collect();
+        let slid: Vec<f64> = full.iter().enumerate().map(|(i, b)| if (40..56).contains(&i) { b - 0.185 } else { *b }).collect();
+        let out = normalize_beats(&slid);
+        assert_eq!(out.len(), 96);
+        assert!(out.iter().zip(&full).all(|(a, b)| (a - b).abs() < 1e-6));
     }
 }
