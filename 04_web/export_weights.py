@@ -7,7 +7,9 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 import torch
+import soxr
 from beat_this.inference import Audio2Beats, load_model
+from beat_this.preprocessing import LogMelSpect
 from safetensors.torch import save_file
 
 root = Path(__file__).resolve().parent.parent
@@ -30,6 +32,8 @@ def main(checkpoint: str, wav: str, precision: str) -> None:
     sd = {k: v for k, v in model.state_dict().items() if v.dtype.is_floating_point}
     cast = (lambda v: v.float().clone()) if precision == "f32" else (lambda v: v.half())
     weights = {k: cast(v).contiguous() for k, v in fold_batch_norms(sd).items()}
+    # the mel filterbank rides along at full precision, so the browser builds the exact same spectrogram
+    weights["logmel.fb"] = LogMelSpect().spect_class.mel_scale.fb.float().clone().contiguous()
     path = out / f"beat_this_{checkpoint}{'_f32' if precision == 'f32' else ''}.safetensors"
     save_file(weights, str(path))
     print(f"{path.name}: {len(weights)} tensors, {path.stat().st_size / 1e6:.1f} MB")
@@ -44,6 +48,12 @@ def main(checkpoint: str, wav: str, precision: str) -> None:
         p = model(chunk)
     save_file({"spect": chunk.contiguous(), "beat": p["beat"].contiguous(), "downbeat": p["downbeat"].contiguous()}, str(out / "fixture.safetensors"))
     print(f"fixture: spect {tuple(chunk.shape)} from frame {mid}")
+
+    # the whole song at 22050 hz mono, resampled the way beat this does it, to check the full pipeline end to end
+    mono = signal.mean(axis=1) if signal.ndim > 1 else signal
+    audio = torch.from_numpy(soxr.resample(mono.astype(np.float64), sr, 22050).astype(np.float32))
+    save_file({"audio": audio.contiguous()}, str(out / "song.safetensors"))
+    print(f"song: {audio.shape[0] / 22050:.1f}s at 22050 hz")
 
 
 if __name__ == "__main__":

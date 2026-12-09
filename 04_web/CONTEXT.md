@@ -4,7 +4,8 @@ One job: run the whole thing at www.melkyway.ca/rhyme-game, a static page in the
 
 ## Plan
 1. Spike, done: export Beat This to onnx and check it against pytorch. Result below.
-2. Analysis in the browser: decode and resample the upload to 22050 hz mono with the Web Audio API, run `logmel.onnx` and the beat model with ONNX Runtime Web (WebGPU when available, wasm otherwise), chunk and aggregate like `split_predict_aggregate`, peak pick like the minimal postprocessor, then the same octave fix, downbeat smoothing and start detection as `../01_analyze/analyze.py`.
+2. Analysis on wgpu, done natively: `beat_model/` is beat this rebuilt on burn (`src/lib.rs`) plus the whole pipeline after it (`src/analysis.rs`: log mel with realfft, chunked model run, peak picking, then the octave fix, downbeat smoothing, bpm fit and start detection from `../01_analyze/analyze.py`). It runs on wgpu, with burn's flex cpu backend as the fallback for browsers without WebGPU. The full model downloads once during setup as `beat_this_final0.safetensors` (40.8 MB, half precision).
+2b. Next: build `beat_model` for `wasm32-unknown-unknown` with wasm-bindgen as its own module (the browser decodes and resamples the upload to 22050 hz mono with the Web Audio API and hands the samples over).
 3. Game to wasm: build `../03_game` for `wasm32-unknown-unknown` with macroquad's web loader. Audio playback, the file picker and the model go through a small js layer, since kira does not work with macroquad's loader. The rhyme corpus and schemes are fetched as static files; saved schemes live in browser storage.
 4. Publish: copy the build into `~/website` under `rhyme-game/` and link it from the projects page.
 
@@ -15,11 +16,15 @@ One job: run the whole thing at www.melkyway.ca/rhyme-game, a static page in the
 Do NOT load: `../beats/`, the python analysis internals beyond what step 2 mirrors.
 
 ## Process
-1. Run `python 04_web/export_onnx.py <final0|small0> <wav>` from the root. It writes `output/beat_this_<checkpoint>.onnx` and `output/logmel.onnx`, then checks spectrogram, logits and final beats against pytorch on the wav.
-2. torch cannot export torchaudio's complex stft, so `LogMelPlain` rebuilds the log mel from a strided conv with a hann windowed dft basis; `normalized="frame_length"` means dividing by sqrt(n_fft), not by the window energy.
+1. Run `python 04_web/export_weights.py final0 <wav> [f32]` from the root. It writes the weights (`output/beat_this_final0.safetensors`, or `_f32`) with batch norms folded and the mel filterbank included, plus `output/fixture.safetensors` (one spectrogram chunk and pytorch's logits) and `output/song.safetensors` (the wav at 22050 hz mono).
+2. Check the port: in `04_web/beat_model`, `cargo run --release --bin check -- <weights> ../output/fixture.safetensors <wgpu|flex>` compares one chunk's logits, and `cargo run --release --bin song -- <weights> ../output/song.safetensors <analysis.json> <wgpu|flex>` compares the whole song's grid with `01_analyze`'s.
+3. The onnx spike is kept for reference: `python 04_web/export_onnx.py <final0|small0> <wav>`. It writes `output/beat_this_<checkpoint>.onnx` and `output/logmel.onnx`, then checks spectrogram, logits and final beats against pytorch on the wav.
+4. torch cannot export torchaudio's complex stft, so `LogMelPlain` rebuilds the log mel from a strided conv with a hann windowed dft basis; `normalized="frame_length"` means dividing by sqrt(n_fft), not by the window energy.
 
 ## Outputs
 - `output/beat_this_final0.onnx` (83 MB), `output/beat_this_small0.onnx` (10.6 MB), `output/logmel.onnx` (4.5 MB, almost all of it the dft basis)
 
 ## Check
-The export script prints `identical: True` when onnxruntime gives the same beats and downbeats as pytorch. Spike on SPIN THE BLOCK (231 s): both checkpoints identical to pytorch; onnxruntime cpu took 7.6 s for final0 and 5.1 s for small0. small0 agrees with final0 on tempo (125 bpm, beats a frame apart) but only 76% of its downbeats land within 70 ms of final0's.
+Burn port on SPIN THE BLOCK (231 s): with f32 weights the logits match pytorch within 5e-5 on wgpu and flex, and the whole song's grid is identical to `01_analyze` (482 beats, 121 downbeats, 125 bpm, start 7.72 s). With the f16 download the counts, bpm and start are the same and the worst beat is one 20 ms frame off. Whole song on wgpu: 2.1 s with f16. One chunk on flex: 5.9 s.
+
+Onnx spike: the export script prints `identical: True` when onnxruntime gives the same beats and downbeats as pytorch. Spike on SPIN THE BLOCK (231 s): both checkpoints identical to pytorch; onnxruntime cpu took 7.6 s for final0 and 5.1 s for small0. small0 agrees with final0 on tempo (125 bpm, beats a frame apart) but only 76% of its downbeats land within 70 ms of final0's.
