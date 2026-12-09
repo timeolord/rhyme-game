@@ -1,6 +1,7 @@
 // freestyle over your own beat: bars scroll past, each with rhyme words on the beats its scheme marks
-// desktop: run from the workspace root, cargo run --release --manifest-path 03_game/Cargo.toml -- <beat name>
-// browser: built for wasm32 by 04_web/build_game.fish, the page hands it beats (see 04_web/site)
+// desktop: run from the workspace root, cargo run --release --manifest-path 03_game/Cargo.toml -- [beat name] [--cpu]
+// browser: built for wasm32 by 04_web/build_site.fish, the page keeps the beats and runs the tracker (see 04_web/site)
+// both pick, add and analyze beats through the same menu, see platform.rs for the little that differs
 mod grid;
 mod platform;
 mod scheme;
@@ -49,13 +50,6 @@ fn new_session(a: &Analysis, player: Player) -> Session {
     Session { duration: a.duration, auto: grid.clone(), tap_base: grid.clone(), grid, song_time: player.position(), player, taps: Vec::new(), anchors: Vec::new(), anchors_base: Vec::new(), drag: None }
 }
 
-fn draw_waiting() {
-    clear_background(Color::from_rgba(18, 18, 24, 255));
-    let text = "pick a beat to start";
-    let d = measure_text(text, None, 32, 1.0);
-    draw_text(text, (screen_width() - d.width) / 2.0, screen_height() / 2.0, 32.0, GRAY);
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 async fn snapshots(args: &[String], analysis: &Analysis, groups: &[Group], schemes: &[Scheme]) {
     let out = args.get(3).expect("--snap needs an output dir");
@@ -70,6 +64,7 @@ async fn snapshots(args: &[String], analysis: &Analysis, groups: &[Group], schem
             draw_seek_bar(&seek_bar(), &grid, *t, analysis.duration, false);
             draw_controls(true, false, away);
             draw_button_bar(&schemes, 0, false, away);
+            draw_top_left(0.8, away);
             get_screen_data().export_png(&format!("{out}/{t:.2}.png"));
             next_frame().await;
         }
@@ -103,27 +98,36 @@ async fn main() {
     // saved scheme with a template's name wins. lines identical to a template are dropped, which also cleans up
     // stores from before, when the whole list was saved
     let templates = parse_schemes(&default_schemes);
-    let own: Vec<Scheme> = parse_schemes(&stored_schemes().unwrap_or_default()).into_iter().filter(|s| !templates.contains(s)).collect();
+    let own: Vec<Scheme> = parse_schemes(&stored(SCHEMES_KEY).unwrap_or_default()).into_iter().filter(|s| !templates.contains(s)).collect();
     let mut own_text = own.iter().fold(String::new(), |t, s| upsert_line(&t, s));
     let mut schemes_text = own.iter().fold(default_schemes, |t, s| upsert_line(&t, s));
     let mut schemes = parse_schemes(&schemes_text);
     assert!(!schemes.is_empty(), "{SCHEMES_FILE} has no valid schemes");
     warm_fonts();
 
+    // a beat named on the command line opens as soon as the library is known
     #[cfg(not(target_arch = "wasm32"))]
-    let mut session = {
+    let mut pending: Option<String> = {
         let args: Vec<String> = std::env::args().collect();
-        let name = args.get(1).expect("usage: rhyme_game <beat name> [--snap <out dir> <seconds>...], see 01_analyze/output/");
-        let analysis: Analysis = serde_json::from_str(&load_text(&format!("01_analyze/output/{name}/analysis.json")).await).expect("analysis json");
         // snapshot mode: draw the frame at each given song time to a png, no audio, fixed words, then exit
         if args.get(2).is_some_and(|a| a == "--snap") {
+            let analysis: Analysis = serde_json::from_str(&load_text(&format!("01_analyze/output/{}/analysis.json", args[1])).await).expect("analysis json");
             snapshots(&args, &analysis, &groups, &schemes).await;
             return;
         }
-        Some(new_session(&analysis, open_player(&format!("01_analyze/output/{name}/audio.wav"))))
+        args.get(1).filter(|a| !a.starts_with("--")).cloned()
     };
     #[cfg(target_arch = "wasm32")]
+    let mut pending: Option<String> = None;
+    let mut beats = Beats::start();
     let mut session: Option<Session> = None;
+    let mut library: Vec<Entry> = Vec::new();
+    let mut current: Option<String> = None;
+    let mut menu = true;
+    let mut menu_first: usize = 0;
+    let (mut menu_status, mut menu_progress, mut menu_failed) = (String::from("starting"), None::<f32>, false);
+    let mut volume: f32 = stored(VOLUME_KEY).and_then(|v| v.trim().parse().ok()).unwrap_or(0.8);
+    let mut volume_drag = false;
 
     let mut seed: u64 = mix(get_time().to_bits());
     // every word of the song, worked out up front so none repeats, and what it was worked out from
@@ -131,7 +135,7 @@ async fn main() {
     let mut plan_key: Option<(u64, Scheme, usize)> = None;
     let mut status = String::from("auto grid");
     // start on the scheme picked last time, if it still exists
-    let mut scheme: usize = stored_choice().and_then(|n| schemes.iter().position(|s| s.name == n)).unwrap_or(0);
+    let mut scheme: usize = stored(CHOICE_KEY).and_then(|n| schemes.iter().position(|s| s.name == n.trim())).unwrap_or(0);
     let mut chosen = schemes[scheme].name.clone();
     let mut menu_open = false;
     // the scheme editor, open while this is some
@@ -139,24 +143,69 @@ async fn main() {
     let mut last_frame = get_time();
 
     loop {
-        // the page can hand over a new beat at any time; it starts playing it itself
-        if let Some((json, player)) = next_beat() {
-            match serde_json::from_str::<Analysis>(&json) {
-                Ok(a) => {
-                    session = Some(new_session(&a, player));
-                    plan_key = None;
-                    status = String::from("auto grid");
+        // the library and the beat tracker report back whenever they get somewhere
+        for event in beats.events() {
+            match event {
+                Event::Library(list) => {
+                    library = list;
+                    if let Some(id) = pending.take().and_then(|name| library.iter().find(|e| e.name == name).map(|e| e.id.clone())) {
+                        beats.open(&id);
+                        current = Some(id);
+                    }
                 }
-                Err(e) => status = format!("bad beat data: {e}"),
+                Event::Status(text, progress) => (menu_status, menu_progress, menu_failed) = (text, progress, false),
+                Event::Failed(text) => (menu_status, menu_progress, menu_failed, menu) = (text, None, true, true),
+                Event::Ready(json, mut player) => match serde_json::from_str::<Analysis>(&json) {
+                    Ok(a) => {
+                        player.set_volume(volume);
+                        session = Some(new_session(&a, player));
+                        plan_key = None;
+                        status = String::from("auto grid");
+                        (menu, menu_progress) = (false, None);
+                        menu_status = format!("playing {}", library.iter().find(|e| Some(&e.id) == current.as_ref()).map_or("", |e| e.name.as_str()));
+                    }
+                    Err(e) => (menu_status, menu_failed, menu) = (format!("bad grid: {e}"), true, true),
+                },
             }
         }
-        let Some(s) = session.as_mut() else {
-            draw_waiting();
+        // a file dropped on the window joins the library and opens, on both builds
+        for file in get_dropped_files() {
+            let name = file.path.as_ref().and_then(|p| p.file_name()).map_or(String::from("dropped beat"), |n| n.to_string_lossy().into_owned());
+            match file.bytes.or_else(|| file.path.as_ref().and_then(|p| std::fs::read(p).ok())) {
+                Some(bytes) => {
+                    beats.add_file(&name, bytes);
+                    (menu, menu_status, menu_failed) = (true, format!("adding {name}"), false);
+                }
+                None => (menu_status, menu_failed) = (format!("could not read {name}"), true),
+            }
+        }
+        let mouse = mouse_position();
+        if menu || session.is_none() {
+            menu_first = (menu_first as isize - mouse_wheel().1.signum() as isize).clamp(0, library.len().saturating_sub(rows_shown()) as isize) as usize;
+            if is_mouse_button_pressed(MouseButton::Left) {
+                match menu_click(library.len(), menu_first, ADD_LABEL, session.is_some(), mouse.into()) {
+                    MenuAction::Open(i) => {
+                        beats.open(&library[i].id);
+                        current = Some(library[i].id.clone());
+                        (menu_status, menu_progress, menu_failed) = (format!("opening {}", library[i].name), None, false);
+                    }
+                    MenuAction::Remove(i) => beats.remove(&library[i].id),
+                    MenuAction::Add => beats.add(),
+                    MenuAction::Back => menu = false,
+                    MenuAction::Nothing => {}
+                }
+            }
+            let names: Vec<(String, Option<f64>)> = library.iter().map(|e| (e.name.clone(), e.duration)).collect();
+            let at = current.as_ref().and_then(|id| library.iter().position(|e| &e.id == id));
+            draw_menu(
+                &MenuView { names: &names, first: menu_first, current: at, status: &menu_status, progress: menu_progress, failed: menu_failed, add_label: ADD_LABEL, add_hint: ADD_HINT, can_go_back: session.is_some() },
+                mouse.into(),
+            );
             next_frame().await;
             continue;
-        };
+        }
+        let Some(s) = session.as_mut() else { continue };
         let bar = seek_bar();
-        let mouse = mouse_position();
         let now = get_time();
         s.song_time = smooth_clock(s.song_time, s.player.position(), now - last_frame, s.player.playing());
         last_frame = now;
@@ -180,7 +229,7 @@ async fn main() {
                     let saved = Scheme { name: ed.name.trim().to_string(), division: ed.division, bars: ed.bars.clone() };
                     let text = upsert_line(&schemes_text, &saved);
                     let own = upsert_line(&own_text, &saved);
-                    match store_schemes(&text, &own) {
+                    match store(SCHEMES_KEY, &own) {
                         Ok(where_to) => {
                             status = format!("{} {where_to}", saved.name);
                             schemes_text = text;
@@ -199,6 +248,20 @@ async fn main() {
             continue;
         }
 
+        // the top left: back to the beats, and the volume, which is kept once the drag ends
+        if is_mouse_button_pressed(MouseButton::Left) && beats_button().contains(mouse.into()) {
+            menu = true;
+            next_frame().await;
+            continue;
+        }
+        volume_drag = volume_drag && is_mouse_button_down(MouseButton::Left) || is_mouse_button_pressed(MouseButton::Left) && volume_bar().contains(mouse.into());
+        if volume_drag {
+            volume = volume_at(mouse.0);
+            s.player.set_volume(volume);
+        }
+        if is_mouse_button_released(MouseButton::Left) && volume_bar().contains(mouse.into()) {
+            let _ = store(VOLUME_KEY, &format!("{volume:.2}"));
+        }
         if is_mouse_button_pressed(MouseButton::Left) && edit_button().contains(mouse.into()) {
             // drop anything typed before, so it doesn't land in the name
             std::iter::from_fn(get_char_pressed).for_each(drop);
@@ -268,7 +331,7 @@ async fn main() {
         // remember the scheme whenever the pick changes, by name so it survives the list changing
         if schemes[scheme].name != chosen {
             chosen = schemes[scheme].name.clone();
-            store_choice(&chosen);
+            let _ = store(CHOICE_KEY, &chosen);
         }
         // replan only when something the plan depends on changed: new words, another scheme, or a moved start
         let key = (seed, schemes[scheme].clone(), word_bars(&s.grid));
@@ -282,6 +345,7 @@ async fn main() {
         draw_seek_bar(&bar, &s.grid, pos, s.duration, s.drag.is_some());
         draw_controls(s.player.playing(), tapping, mouse.into());
         draw_button_bar(&schemes, scheme, menu_open, mouse.into());
+        draw_top_left(volume, mouse.into());
         next_frame().await
     }
 }

@@ -558,3 +558,155 @@ pub fn draw_button_bar(schemes: &[Scheme], selected: usize, open: bool, mouse: V
     draw_button(edit_button(), "edit", mouse, false);
     draw_dropdown(schemes, selected, open, mouse);
 }
+
+// the top left controls in the game view: back to the beat menu, and how loud the beat is
+pub fn beats_button() -> Rect {
+    Rect::new(14.0, 14.0, 70.0, 32.0)
+}
+
+pub fn volume_bar() -> Rect {
+    Rect::new(150.0, 14.0, 110.0, 32.0)
+}
+
+pub fn volume_at(mx: f32) -> f32 {
+    let r = volume_bar();
+    ((mx - r.x - 8.0) / (r.w - 16.0)).clamp(0.0, 1.0)
+}
+
+pub fn draw_top_left(volume: f32, mouse: Vec2) {
+    draw_button(beats_button(), "beats", mouse, false);
+    let r = volume_bar();
+    draw_text("vol", r.x - 54.0 + 12.0, r.y + 21.0, 20.0, GRAY);
+    draw_rectangle(r.x, r.y, r.w, r.h, if r.contains(mouse) { HOVER } else { PANEL });
+    draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, EDGE);
+    let (x0, w, y) = (r.x + 8.0, r.w - 16.0, r.y + r.h / 2.0);
+    draw_line(x0, y, x0 + w, y, 2.0, EDGE);
+    draw_line(x0, y, x0 + w * volume, y, 2.0, ORANGE);
+    draw_circle(x0 + w * volume, y, 6.0, WHITE);
+}
+
+// the beat menu: the library, a button to add beats, and what the beat tracker is doing
+const MENU_W: f32 = 640.0;
+const ROW_H: f32 = 36.0;
+const ROWS_TOP: f32 = 236.0;
+
+fn menu_x() -> f32 {
+    ((screen_width() - MENU_W.min(screen_width() - 32.0)) / 2.0).max(16.0)
+}
+
+fn menu_w() -> f32 {
+    MENU_W.min(screen_width() - 32.0)
+}
+
+pub fn add_button(label: &str) -> Rect {
+    Rect::new(menu_x(), 96.0, measure_text(label, None, 20, 1.0).width + 28.0, 32.0)
+}
+
+pub fn back_button() -> Rect {
+    Rect::new(menu_x() + menu_w() - 80.0, 96.0, 80.0, 32.0)
+}
+
+// rows that fit above the credits line
+pub fn rows_shown() -> usize {
+    (((screen_height() - ROWS_TOP - 56.0) / (ROW_H + 4.0)).floor() as usize).max(1)
+}
+
+pub fn beat_row(i: usize) -> Rect {
+    Rect::new(menu_x(), ROWS_TOP + i as f32 * (ROW_H + 4.0), menu_w() - ROW_H - 4.0, ROW_H)
+}
+
+pub fn remove_button(i: usize) -> Rect {
+    let r = beat_row(i);
+    Rect::new(r.x + r.w + 4.0, r.y, ROW_H, ROW_H)
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum MenuAction {
+    Open(usize),
+    Remove(usize),
+    Add,
+    Back,
+    Nothing,
+}
+
+// rows are numbered from the top of the list, first is how far it is scrolled
+pub fn menu_click(count: usize, first: usize, add_label: &str, can_go_back: bool, mouse: Vec2) -> MenuAction {
+    let shown = (first..count).take(rows_shown()).enumerate();
+    if add_button(add_label).contains(mouse) {
+        MenuAction::Add
+    } else if can_go_back && back_button().contains(mouse) {
+        MenuAction::Back
+    } else {
+        shown
+            .clone()
+            .find(|&(slot, _)| remove_button(slot).contains(mouse))
+            .map(|(_, i)| MenuAction::Remove(i))
+            .or_else(|| shown.clone().find(|&(slot, _)| beat_row(slot).contains(mouse)).map(|(_, i)| MenuAction::Open(i)))
+            .unwrap_or(MenuAction::Nothing)
+    }
+}
+
+// greedy word wrap to a width at a font size
+fn wrap(text: &str, size: u16, max_w: f32) -> Vec<String> {
+    text.split_whitespace().fold(Vec::<String>::new(), |mut lines, word| {
+        match lines.last_mut() {
+            Some(l) if measure_text(&format!("{l} {word}"), None, size, 1.0).width <= max_w => {
+                l.push(' ');
+                l.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+        lines
+    })
+}
+
+pub struct MenuView<'a> {
+    pub names: &'a [(String, Option<f64>)],
+    pub first: usize,
+    pub current: Option<usize>,
+    pub status: &'a str,
+    pub progress: Option<f32>,
+    pub failed: bool,
+    pub add_label: &'a str,
+    pub add_hint: &'a str,
+    pub can_go_back: bool,
+}
+
+pub fn draw_menu(v: &MenuView, mouse: Vec2) {
+    clear_background(BG);
+    let (x, w) = (menu_x(), menu_w());
+    draw_text("rhyme game", x, 50.0, 32.0, WHITE);
+    fitted(v.add_hint, x + w / 2.0, 78.0, 18.0, w, DARKGRAY);
+    draw_button(add_button(v.add_label), v.add_label, mouse, false);
+    if v.can_go_back {
+        draw_button(back_button(), "back", mouse, false);
+    }
+    let lines = wrap(v.status, 18, w);
+    lines.iter().take(3).enumerate().for_each(|(i, l)| {
+        draw_text(l, x, 156.0 + i as f32 * 20.0, 18.0, if v.failed { Color::new(1.0, 0.42, 0.42, 1.0) } else { GRAY });
+    });
+    if let Some(p) = v.progress {
+        draw_rectangle(x, 214.0, w, 6.0, PANEL);
+        draw_rectangle(x, 214.0, w * p.clamp(0.0, 1.0), 6.0, ORANGE);
+    }
+    if v.names.is_empty() {
+        draw_text("no beats yet", x, ROWS_TOP + 24.0, 20.0, DARKGRAY);
+    }
+    (v.first..v.names.len()).take(rows_shown()).enumerate().for_each(|(slot, i)| {
+        let r = beat_row(slot);
+        let (name, duration) = &v.names[i];
+        draw_rectangle(r.x, r.y, r.w, r.h, if r.contains(mouse) { HOVER } else { PANEL });
+        if v.current == Some(i) {
+            draw_rectangle(r.x, r.y, 3.0, r.h, ORANGE)
+        }
+        let length = duration.map(clock).unwrap_or_else(|| String::from("new"));
+        let lw = measure_text(&length, None, 18, 1.0).width;
+        draw_text(&length, r.x + r.w - lw - 12.0, r.y + 24.0, 18.0, DARKGRAY);
+        fitted(name, r.x + (r.w - lw - 24.0) / 2.0, r.y + r.h / 2.0, 20.0, r.w - lw - 36.0, WHITE);
+        draw_button(remove_button(slot), "x", mouse, false);
+    });
+    if v.names.len() > rows_shown() {
+        fitted(&format!("{}-{} of {}, scroll for more", v.first + 1, (v.first + rows_shown()).min(v.names.len()), v.names.len()), x + w / 2.0, screen_height() - 50.0, 16.0, w, DARKGRAY);
+    }
+    help_line("beat tracking by Beat This! (JKU Linz), rhymes from the CMU Pronouncing Dictionary and wordfreq");
+}

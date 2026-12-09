@@ -1,6 +1,7 @@
 // beat this (the beat and downbeat tracker) rebuilt on burn, so the same code runs on wgpu natively and in the browser.
 pub mod analysis;
 pub mod decode;
+pub mod tracker;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
