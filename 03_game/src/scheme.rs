@@ -239,6 +239,22 @@ pub struct Syllable<'a> {
     pub word: usize,
 }
 
+// a run of blocks drawn from the picked schemes (all of them when none are picked), never the same one twice in a row
+// when there is a choice. one block per bar is always enough, as no block is shorter than a bar
+pub fn random_blocks<'a>(schemes: &'a [Scheme], picked: &[String], seed: u64, bars: usize) -> Vec<&'a Scheme> {
+    let chosen: Vec<&Scheme> = schemes.iter().filter(|s| picked.contains(&s.name)).collect();
+    let pool = if chosen.is_empty() { schemes.iter().collect() } else { chosen };
+    let n = pool.len();
+    (0..bars.max(1))
+        .scan(usize::MAX, |last, b| {
+            let pick = (mix(seed ^ 0x5bd1e995 ^ b as u64) as usize) % n;
+            let pick = if pick == *last && n > 1 { (pick + 1) % n } else { pick };
+            *last = pick;
+            Some(pool[pick])
+        })
+        .collect()
+}
+
 // the song's timeline is in ticks fine enough for every split: 12 a beat holds 8ths, triplets and 16ths alike
 pub const TICKS_PER_BEAT: usize = 12;
 const TICKS_PER_BAR: usize = TICKS_PER_BEAT * BEATS_PER_BAR;
@@ -465,6 +481,18 @@ mod tests {
         let (tri, quarter, sixteenth, eight) = (parse("A..A..B..A../..C..B..C.../D.D.D.....A./AB.CD......."), parse("AABB"), parse("...A...A...A...A/...B...B...B...B"), parse("...A/...A/...B/...B/...A/...A/...C/...C"));
         assert!((0..100u64).all(|seed| holds_for(&[&tri, &quarter, &sixteenth, &eight], mix(seed), 40)));
         assert!((0..100u64).all(|seed| holds_for(&[&sixteenth, &tri], mix(seed), 40)));
+    }
+
+    #[test]
+    fn random_blocks_use_only_picked_schemes_and_never_repeat_in_a_row() {
+        let schemes = parse_schemes(include_str!("../../_shared/schemes.txt"));
+        let picked = vec![String::from("couplets"), String::from("triplet couplets"), String::from("double time")];
+        let blocks = random_blocks(&schemes, &picked, 9, 60);
+        assert!(blocks.iter().all(|b| picked.contains(&b.name)));
+        assert!(blocks.windows(2).all(|w| w[0].name != w[1].name));
+        assert!(picked.iter().all(|p| blocks.iter().any(|b| &b.name == p)));
+        assert_eq!(random_blocks(&schemes, &[], 9, 60).len(), 60);
+        assert!((0..20u64).all(|seed| holds_for(&random_blocks(&schemes, &picked, seed, 40), mix(seed), 40)));
     }
 
     #[test]

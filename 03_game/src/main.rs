@@ -14,6 +14,8 @@ use scheme::*;
 use ui::*;
 
 const TAP_TIMEOUT: f64 = 2.0;
+// what the last pick is stored as when it was random; scheme names can't start with *
+const RANDOM_CHOICE: &str = "*random";
 
 // bars from where the words start to the end of the song
 fn word_bars(g: &Grid) -> usize {
@@ -22,6 +24,13 @@ fn word_bars(g: &Grid) -> usize {
 
 fn plan_for<'a>(words: &'a [Word], pools: &Pools, seed: u64, schemes: &[&Scheme], g: &Grid) -> Plan<'a> {
     plan_words(words, pools, seed, schemes, word_bars(g))
+}
+
+// the scheme the playing bar comes from, marked when random picked it
+fn playing_name(plan: &Plan, blocks: &[Scheme], random: bool, g: &Grid, pos: f64) -> String {
+    let bar = index_at(&g.downbeats, pos).map_or(-1, |b| b as isize - start_bar(g) as isize);
+    let name = blocks.get(plan.block_of(bar)).map_or("", |s| s.name.as_str());
+    if random { format!("random: {name}") } else { name.to_string() }
 }
 
 async fn load_text(path: &str) -> String {
@@ -63,20 +72,28 @@ async fn snapshots(args: &[String], analysis: &Analysis, words: &[Word], groups:
             draw_frame(&grid, &plan_for(words, groups, 1, &[&schemes[0]], &grid), &schemes[0].name, *t, "snapshot");
             draw_seek_bar(&seek_bar(), &grid, *t, analysis.duration, false);
             draw_controls(true, false, away);
-            draw_button_bar(&schemes, 0, false, PERFECT, away);
+            draw_button_bar(&schemes, 0, false, PERFECT, &RandomView { picked: &[], on: false }, away);
             draw_top_left(0.8, away);
             get_screen_data().export_png(&format!("{out}/{t:.2}.png"));
             next_frame().await;
         }
-        let shots: [(&str, Box<dyn Fn()>); 3] = [
+        let all_names: Vec<String> = schemes.iter().map(|s| s.name.clone()).collect();
+        let shots: [(&str, Box<dyn Fn()>); 4] = [
             ("menu", Box::new(|| {
                 draw_frame(&grid, &plan_for(words, groups, 1, &[&schemes[0]], &grid), &schemes[0].name, first, "snapshot");
                 draw_seek_bar(&seek_bar(), &grid, first, analysis.duration, false);
-                draw_button_bar(&schemes, 0, true, PERFECT, dropdown_item(1).center());
+                draw_button_bar(&schemes, 0, true, PERFECT, &RandomView { picked: &[], on: false }, dropdown_item(1).center());
             })),
             ("editor", Box::new(|| {
                 let ed = Editor { bars: inner.bars.clone(), division: inner.division, name: String::from("triplets"), ..new_editor(&schemes, 0) };
                 draw_editor(&ed, &schemes, vec2(-1.0, -1.0));
+            })),
+            ("random", Box::new(|| {
+                let blocks = random_blocks(schemes, &all_names, 1, 40);
+                let plan = plan_for(words, groups, 1, &blocks, &grid);
+                let owned: Vec<Scheme> = blocks.into_iter().cloned().collect();
+                draw_frame(&grid, &plan, &playing_name(&plan, &owned, true, &grid, first), first, "snapshot");
+                draw_button_bar(schemes, 0, true, PERFECT, &RandomView { picked: &all_names[..5], on: true }, dropdown_item(3).center());
             })),
             ("inner", Box::new(|| {
                 draw_frame(&grid, &plan_for(words, groups, 1, &[&inner], &grid), &inner.name, first, "snapshot");
@@ -143,11 +160,14 @@ async fn main() {
     let mut seed: u64 = mix(get_time().to_bits());
     // every word of the song, worked out up front so none repeats, and what it was worked out from
     let mut plan: Plan = Plan::empty();
-    let mut plan_key: Option<(u64, Scheme, usize, Mode)> = None;
+    let mut plan_key: Option<(u64, Vec<Scheme>, usize, Mode)> = None;
     let mut status = String::from("auto grid");
     // start on the scheme picked last time, if it still exists
     let mut scheme: usize = stored(CHOICE_KEY).and_then(|n| schemes.iter().position(|s| s.name == n.trim())).unwrap_or(0);
-    let mut chosen = schemes[scheme].name.clone();
+    // random plays a different ticked scheme every block; the ticks are kept by name, all templates when never set
+    let mut random = stored(CHOICE_KEY).is_some_and(|n| n.trim() == RANDOM_CHOICE);
+    let mut picked: Vec<String> = stored(RANDOM_KEY).map_or_else(|| templates.iter().map(|s| s.name.clone()).collect(), |t| t.lines().map(str::to_string).filter(|l| !l.is_empty()).collect());
+    let mut chosen = if random { String::from(RANDOM_CHOICE) } else { schemes[scheme].name.clone() };
     let mut menu_open = false;
     // the scheme editor, open while this is some
     let mut editor: Option<Editor> = None;
@@ -235,6 +255,7 @@ async fn main() {
                 EditorAction::Close => {}
                 EditorAction::Play => {
                     (schemes, scheme) = upsert(&schemes, Scheme { name: String::from("unsaved"), division: ed.division, bars: ed.bars.clone() });
+                    random = false;
                     status = String::from("playing unsaved scheme");
                 }
                 EditorAction::Save if ed.name.trim().is_empty() => editor = Some(Editor { note: String::from("type a name first"), ..ed }),
@@ -248,6 +269,7 @@ async fn main() {
                             schemes_text = text;
                             own_text = own;
                             (schemes, scheme) = upsert(&schemes, saved);
+                            random = false;
                         }
                         Err(e) => editor = Some(Editor { note: format!("could not save: {e}"), ..ed }),
                     }
@@ -255,7 +277,7 @@ async fn main() {
             }
             match &editor {
                 Some(ed) => draw_editor(ed, &schemes, mouse.into()),
-                None => draw_frame(&s.grid, &plan, &schemes[scheme].name, s.song_time, &status),
+                None => draw_frame(&s.grid, &plan, &playing_name(&plan, plan_key.as_ref().map_or(&[], |k| &k.1), random, &s.grid, s.song_time), s.song_time, &status),
             }
             next_frame().await;
             continue;
@@ -290,7 +312,20 @@ async fn main() {
         // the dropdown gets clicks first, so a click on the open list never reaches the seek bar
         let menu_click = is_mouse_button_pressed(MouseButton::Left) && (menu_open || dropdown_button().contains(mouse.into()));
         if menu_click {
-            (menu_open, scheme) = dropdown_click(menu_open, scheme, schemes.len(), mouse.into());
+            match random_box_at(schemes.len(), mouse.into()).filter(|_| menu_open) {
+                Some(i) => {
+                    let name = &schemes[i].name;
+                    picked = if picked.contains(name) { picked.iter().filter(|p| *p != name).cloned().collect() } else { [picked, vec![name.clone()]].concat() };
+                    let _ = store(RANDOM_KEY, &picked.join("\n"));
+                }
+                None => {
+                    // the item after the schemes is random
+                    let (open, sel) = dropdown_click(menu_open, if random { schemes.len() } else { scheme }, schemes.len() + 1, mouse.into());
+                    menu_open = open;
+                    random = sel == schemes.len();
+                    scheme = if random { scheme } else { sel };
+                }
+            }
         }
         if !menu_click && is_mouse_button_pressed(MouseButton::Left) && on_seek_bar(&bar, mouse) || s.drag.is_some() && is_mouse_button_down(MouseButton::Left) {
             s.drag = Some(seek_time(&bar, mouse.0, s.duration));
@@ -346,22 +381,24 @@ async fn main() {
         // a run of taps ends once the beat has moved on past the timeout
         let tapping = s.taps.last().is_some_and(|&l| (pos - l).abs() <= TAP_TIMEOUT);
         // remember the scheme whenever the pick changes, by name so it survives the list changing
-        if schemes[scheme].name != chosen {
-            chosen = schemes[scheme].name.clone();
+        let now_chosen = if random { RANDOM_CHOICE } else { schemes[scheme].name.as_str() };
+        if now_chosen != chosen {
+            chosen = now_chosen.to_string();
             let _ = store(CHOICE_KEY, &chosen);
         }
-        // replan only when something the plan depends on changed: new words, another scheme, or a moved start
-        let key = (seed, schemes[scheme].clone(), word_bars(&s.grid), mode);
+        // replan only when something the plan depends on changed: new words, other schemes, or a moved start
+        let blocks: Vec<Scheme> = if random { random_blocks(&schemes, &picked, seed, word_bars(&s.grid)).into_iter().cloned().collect() } else { vec![schemes[scheme].clone()] };
+        let key = (seed, blocks, word_bars(&s.grid), mode);
         if plan_key.as_ref() != Some(&key) {
-            plan = plan_for(&words, &pools(mode), seed, &[&schemes[scheme]], &s.grid);
+            plan = plan_for(&words, &pools(mode), seed, &key.1.iter().collect::<Vec<_>>(), &s.grid);
             plan_key = Some(key);
         }
         // hovering a button explains it in the status line
         let hint = (!menu_open).then(|| control_at(mouse.into()).map(control_hint).or_else(|| mode_hint(mouse.into()))).flatten();
-        draw_frame(&s.grid, &plan, &schemes[scheme].name, pos, hint.unwrap_or(&status));
+        draw_frame(&s.grid, &plan, &playing_name(&plan, plan_key.as_ref().map_or(&[], |k| &k.1), random, &s.grid, pos), pos, hint.unwrap_or(&status));
         draw_seek_bar(&bar, &s.grid, pos, s.duration, s.drag.is_some());
         draw_controls(s.player.playing(), tapping, mouse.into());
-        draw_button_bar(&schemes, scheme, menu_open, mode, mouse.into());
+        draw_button_bar(&schemes, scheme, menu_open, mode, &RandomView { picked: &picked, on: random }, mouse.into());
         draw_top_left(volume, mouse.into());
         next_frame().await
     }

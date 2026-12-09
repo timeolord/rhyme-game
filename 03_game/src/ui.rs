@@ -348,6 +348,23 @@ pub fn dropdown_item(i: usize) -> Rect {
     Rect::new(b.x, b.y + b.h * (i + 1) as f32, b.w, b.h)
 }
 
+// the box at the right end of a scheme's row in the game's dropdown, ticked when random may pick it
+pub fn random_box(i: usize) -> Rect {
+    let r = dropdown_item(i);
+    Rect::new(r.x + r.w - 28.0, r.y + 7.0, 18.0, 18.0)
+}
+
+// which scheme's box a click hit, with the list open
+pub fn random_box_at(count: usize, mouse: Vec2) -> Option<usize> {
+    (0..count).find(|&i| random_box(i).contains(mouse))
+}
+
+// what the game's dropdown adds to the editor's: a box per scheme and a last item that plays the ticked ones at random
+pub struct RandomView<'a> {
+    pub picked: &'a [String],
+    pub on: bool,
+}
+
 // a click toggles the list on the button, picks a scheme on an item, and closes the list anywhere else
 pub fn dropdown_click(open: bool, selected: usize, count: usize, mouse: Vec2) -> (bool, usize) {
     match (dropdown_button().contains(mouse), open) {
@@ -372,22 +389,49 @@ fn draw_scheme_label(s: &Scheme, r: Rect) {
     draw_text(if s.name.is_empty() { "unnamed" } else { &s.name }, r.x + 48.0, r.y + 21.0, 20.0, GRAY);
 }
 
-pub fn draw_dropdown(schemes: &[Scheme], selected: usize, open: bool, mouse: Vec2) {
+fn draw_random_label(picked: usize, r: Rect) {
+    draw_text("?", r.x + 18.0, r.y + 23.0, 26.0, ORANGE);
+    draw_text(&format!("random, {picked} ticked"), r.x + 48.0, r.y + 21.0, 20.0, GRAY);
+}
+
+pub fn draw_dropdown(schemes: &[Scheme], selected: usize, open: bool, random: Option<&RandomView>, mouse: Vec2) {
     let b = dropdown_button();
+    let ticked = random.map_or(0, |v| schemes.iter().filter(|s| v.picked.contains(&s.name)).count());
     draw_rectangle(b.x, b.y, b.w, b.h, if b.contains(mouse) || open { HOVER } else { PANEL });
     draw_rectangle_lines(b.x, b.y, b.w, b.h, 1.0, EDGE);
-    draw_scheme_label(&schemes[selected], b);
+    match random {
+        Some(v) if v.on => draw_random_label(ticked, b),
+        _ => draw_scheme_label(&schemes[selected], b),
+    }
     draw_text(if open { "^" } else { "v" }, b.x + b.w - 20.0, b.y + 21.0, 20.0, GRAY);
     if open {
+        let on = random.is_some_and(|v| v.on);
         schemes.iter().enumerate().for_each(|(i, s)| {
             let r = dropdown_item(i);
             draw_rectangle(r.x, r.y, r.w, r.h, if r.contains(mouse) { HOVER } else { PANEL });
-            if i == selected {
+            if i == selected && !on {
                 draw_rectangle(r.x, r.y, 3.0, r.h, ORANGE)
             }
             draw_scheme_label(s, r);
+            if let Some(v) = random {
+                let x = random_box(i);
+                draw_rectangle(x.x, x.y, x.w, x.h, if x.contains(mouse) { HOVER } else { BG });
+                draw_rectangle_lines(x.x, x.y, x.w, x.h, 1.0, EDGE);
+                if v.picked.contains(&s.name) {
+                    draw_rectangle(x.x + 4.0, x.y + 4.0, x.w - 8.0, x.h - 8.0, ORANGE);
+                }
+            }
         });
-        let last = dropdown_item(schemes.len() - 1);
+        if random.is_some() {
+            let r = dropdown_item(schemes.len());
+            draw_rectangle(r.x, r.y, r.w, r.h, if r.contains(mouse) { HOVER } else { PANEL });
+            if on {
+                draw_rectangle(r.x, r.y, 3.0, r.h, ORANGE)
+            }
+            draw_line(r.x, r.y, r.x + r.w, r.y, 1.0, EDGE);
+            draw_random_label(ticked, r);
+        }
+        let last = dropdown_item(schemes.len() - usize::from(random.is_none()));
         draw_rectangle_lines(b.x, b.y, b.w, last.y + last.h - b.y, 1.0, EDGE);
     }
 }
@@ -567,7 +611,7 @@ pub fn draw_editor(ed: &Editor, templates: &[Scheme], mouse: Vec2) {
     ["play", "save", "close"].iter().enumerate().for_each(|(i, l)| draw_button(action_rect(i), l, mouse, false));
     fitted(&ed.note, screen_width() / 2.0, 540.0, 20.0, screen_width() - 40.0, ORANGE);
     help_line("pick a split and a letter, click cells to paint, click again or right click to clear   play uses it now, save keeps it");
-    draw_dropdown(templates, ed.template, ed.menu_open, mouse);
+    draw_dropdown(templates, ed.template, ed.menu_open, None, mouse);
 }
 
 // toggles for how loose rhymes may be, left of the edit button
@@ -596,11 +640,11 @@ pub fn mode_hint(mouse: Vec2) -> Option<&'static str> {
 }
 
 // the top right controls in the game view: rhyme toggles, edit button and scheme dropdown
-pub fn draw_button_bar(schemes: &[Scheme], selected: usize, open: bool, mode: Mode, mouse: Vec2) {
+pub fn draw_button_bar(schemes: &[Scheme], selected: usize, open: bool, mode: Mode, random: &RandomView, mouse: Vec2) {
     draw_button(slant_button(), "slant", mouse, mode.slant);
     draw_button(multi_button(), "multi", mouse, mode.multi);
     draw_button(edit_button(), "edit", mouse, false);
-    draw_dropdown(schemes, selected, open, mouse);
+    draw_dropdown(schemes, selected, open, Some(random), mouse);
 }
 
 // the top left controls in the game view: back to the beat menu, and how loud the beat is
