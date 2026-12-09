@@ -105,67 +105,88 @@ pub fn mix(x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-// each block picks a group per letter in order, walking from a random spot past any group whose stressed vowel
-// an earlier letter already took, so a and b never rhyme or slant rhyme by accident
-fn group_for(groups: &[Group], seed: u64, block: usize, letter: u8) -> &Group {
-    let n = groups.len();
-    let start = (mix(seed ^ block as u64) % n as u64) as usize;
-    let step = 1 + (mix(seed ^ block as u64 ^ 0x9e3779b97f4a7c15) % (n as u64 - 1)) as usize;
-    let picks = (0..=(letter - b'A') as usize).fold(Vec::<usize>::new(), |picked, l| {
-        let first = (start + l * step) % n;
-        let free = |i: &usize| picked.iter().all(|&p| vowel(&groups[p]) != vowel(&groups[*i]));
-        let pick = (0..n).map(|j| (first + j) % n).find(free).unwrap_or(first);
-        [picked, vec![pick]].concat()
-    });
-    &groups[picks[picks.len() - 1]]
-}
+// the words for every slot of every word bar in a song, outer index is the bar counted from where words start
+pub type Plan<'a> = Vec<Vec<Option<&'a str>>>;
 
-// none for an empty cell, otherwise the next unused word of that letter's group, counting cells in reading order within the block
-pub fn word_for_cell<'a>(groups: &'a [Group], seed: u64, scheme: &Scheme, bar: usize, slot: usize) -> Option<&'a str> {
+// works out every word of the song up front so no word shows up twice. block by block, each letter gets a rhyme group
+// whose stressed vowel no earlier letter in the block took (so a and b never rhyme by accident) and that still has
+// enough unused words; those words are then handed out in reading order and marked used
+pub fn plan_words<'a>(groups: &'a [Group], seed: u64, scheme: &Scheme, bars: usize) -> Plan<'a> {
     let len = scheme.bars.len();
-    let (block, pos) = (bar / len, bar % len);
-    let letter = (*scheme.bars[pos].get(slot)?)?;
-    let nth = scheme.bars[..pos].iter().flatten().chain(&scheme.bars[pos][..slot]).filter(|&&c| c == Some(letter)).count();
-    let words = &group_for(groups, seed, block, letter).words;
-    let offset = mix(seed.wrapping_add(block as u64)) as usize;
-    Some(words[(offset + nth) % words.len().min(12)].as_str())
+    let cells: Vec<(usize, usize, u8)> = scheme.bars.iter().enumerate().flat_map(|(b, bar)| bar.iter().enumerate().filter_map(move |(s, c)| c.map(|l| (b, s, l)))).collect();
+    let mut letters: Vec<u8> = cells.iter().map(|c| c.2).collect();
+    letters.sort();
+    letters.dedup();
+    let need = |l: u8| cells.iter().filter(|c| c.2 == l).count();
+    let n = groups.len();
+
+    let (plan, _) = (0..bars.div_ceil(len)).fold((Plan::new(), std::collections::HashSet::<&str>::new()), |(mut plan, mut used), block| {
+        let unused = |g: usize| groups[g].words.iter().map(String::as_str).filter(|w| !used.contains(w)).collect::<Vec<_>>();
+        let start = (mix(seed ^ block as u64) % n as u64) as usize;
+        let step = 1 + (mix(seed ^ block as u64 ^ 0x9e3779b97f4a7c15) % (n as u64 - 1)) as usize;
+        let picks: Vec<usize> = letters.iter().enumerate().fold(Vec::new(), |picked, (li, &l)| {
+            let fits = |i: &usize| picked.iter().all(|&p: &usize| vowel(&groups[p]) != vowel(&groups[*i])) && unused(*i).len() >= need(l);
+            let first = (start + li * step) % n;
+            let pick = (0..n).map(|j| (first + j) % n).find(fits).unwrap_or(first);
+            [picked, vec![pick]].concat()
+        });
+        // each letter takes its words from the most common unused ones, starting at a random spot among the first 12
+        let words: Vec<Vec<&'a str>> = letters.iter().zip(&picks).map(|(&l, &g)| {
+            let pool = unused(g);
+            let offset = mix(seed.wrapping_add(block as u64) ^ l as u64) as usize % pool.len().clamp(1, 12);
+            pool.iter().cycle().skip(offset).take(need(l).min(pool.len())).copied().collect()
+        }).collect();
+        let word_at = |b: usize, s: usize| {
+            let l = scheme.bars[b][s]?;
+            let nth = cells.iter().take_while(|c| (c.0, c.1) != (b, s)).filter(|c| c.2 == l).count();
+            words[letters.iter().position(|&x| x == l)?].get(nth).copied()
+        };
+        let rows = (0..len).filter(|b| block * len + b < bars).map(|b| (0..scheme.bars[b].len()).map(|s| word_at(b, s)).collect::<Vec<_>>());
+        rows.for_each(|row| {
+            used.extend(row.iter().flatten().copied());
+            plan.push(row);
+        });
+        (plan, used)
+    });
+    plan
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // 60 groups over only 6 vowels, so accidental vowel clashes would be common without the rule
+    // 60 groups of 12 words over only 6 vowels, so accidental vowel clashes would be common without the rule
     const VOWELS: [&str; 6] = ["AA", "EY", "IY", "OW", "UW", "AY"];
 
     fn fake_groups() -> Vec<Group> {
-        (0..60).map(|g| Group { key: format!("{} T", VOWELS[g % VOWELS.len()]), words: (0..6).map(|w| format!("{g}_{w}")).collect() }).collect()
+        (0..60).map(|g| Group { key: format!("{} T", VOWELS[g % VOWELS.len()]), words: (0..12).map(|w| format!("{g}_{w}")).collect() }).collect()
     }
 
     fn group_of(word: &str) -> usize {
         word.split('_').next().unwrap().parse().unwrap()
     }
 
-    // same letter shares a group with distinct words, different letters never share a group or a stressed vowel
-    fn follows(scheme: &Scheme, seed: u64, block: usize) -> bool {
+    // within each block the same letter shares a group, different letters never share a group or a stressed vowel,
+    // empty cells stay empty, and no word appears twice anywhere in the song
+    fn holds_for(scheme: &Scheme, seed: u64, bars: usize) -> bool {
         let groups = fake_groups();
+        let plan = plan_words(&groups, seed, scheme, bars);
         let len = scheme.bars.len();
-        let slots = BEATS_PER_BAR * scheme.division;
-        let cells: Vec<(Option<u8>, Option<&str>)> = (0..len)
-            .flat_map(|b| (0..slots).map(move |k| (b, k)))
-            .map(|(b, k)| (scheme.bars[b][k], word_for_cell(&groups, seed, scheme, block * len + b, k)))
-            .collect();
-        let pairs = (0..cells.len()).flat_map(|i| (i + 1..cells.len()).map(move |j| (i, j)));
-        pairs.into_iter().all(|(i, j)| match (cells[i], cells[j]) {
-            ((None, None), _) | (_, (None, None)) => true,
-            ((Some(a), Some(x)), (Some(b), Some(y))) if a == b => group_of(x) == group_of(y) && x != y,
-            ((Some(_), Some(x)), (Some(_), Some(y))) => group_of(x) != group_of(y) && group_of(x) % VOWELS.len() != group_of(y) % VOWELS.len(),
-            _ => false,
-        })
+        let words: Vec<&str> = plan.iter().flatten().flatten().copied().collect();
+        let unique = words.len() == words.iter().collect::<std::collections::HashSet<_>>().len();
+        let shape = plan.len() == bars && plan.iter().enumerate().all(|(i, row)| row.iter().zip(&scheme.bars[i % len]).all(|(w, c)| w.is_some() == c.is_some()));
+        let blocks_ok = plan.chunks(len).all(|block| {
+            let cells: Vec<(u8, &str)> = block.iter().enumerate().flat_map(|(b, row)| row.iter().enumerate().filter_map(move |(s, w)| w.map(|w| (scheme.bars[b][s].unwrap(), w)))).collect();
+            cells.iter().all(|&(a, x)| cells.iter().all(|&(b, y)| match a == b {
+                true => group_of(x) == group_of(y),
+                false => group_of(x) != group_of(y) && group_of(x) % VOWELS.len() != group_of(y) % VOWELS.len(),
+            }))
+        });
+        unique && shape && blocks_ok
     }
 
     fn holds(s: &Scheme) -> bool {
-        (0..200u64).all(|seed| (0..20).all(|block| follows(s, mix(seed), block)))
+        (0..100u64).all(|seed| holds_for(s, mix(seed), 40))
     }
 
     #[test]
@@ -222,5 +243,19 @@ mod tests {
         // an eighth note offbeat has nowhere to go in triplets
         let (_, eighths) = parse_pattern(".A..B.../........").unwrap();
         assert_eq!(pattern_text(&remap(&eighths, 2, 3)), "......B...../............");
+    }
+
+    // needs the generated corpus, so it only runs when asked: cargo test -- --ignored
+    #[test]
+    #[ignore]
+    fn real_corpus_never_repeats_over_a_long_song() {
+        let groups: Vec<Group> = serde_json::from_str(&std::fs::read_to_string("../02_corpus/output/rhymes.json").unwrap()).unwrap();
+        let schemes = parse_schemes(include_str!("../../_shared/schemes.txt"));
+        assert!(schemes.iter().all(|s| (0..20u64).all(|seed| {
+            let plan = plan_words(&groups, mix(seed), s, 120);
+            let words: Vec<&str> = plan.iter().flatten().flatten().copied().collect();
+            let filled = plan.iter().enumerate().all(|(i, row)| row.iter().zip(&s.bars[i % s.bars.len()]).all(|(w, c)| w.is_some() == c.is_some()));
+            filled && words.len() == words.iter().collect::<std::collections::HashSet<_>>().len()
+        })));
     }
 }

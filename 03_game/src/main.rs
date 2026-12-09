@@ -20,6 +20,15 @@ fn load<T: for<'de> Deserialize<'de>>(path: &str) -> T {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"))).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
+// bars from where the words start to the end of the song
+fn word_bars(g: &Grid) -> usize {
+    g.downbeats.len().saturating_sub(start_bar(g))
+}
+
+fn plan_for<'a>(groups: &'a [Group], seed: u64, scheme: &Scheme, g: &Grid) -> Plan<'a> {
+    plan_words(groups, seed, scheme, word_bars(g))
+}
+
 // writes the scheme into the schemes file, replacing one with the same name
 fn save_scheme(s: &Scheme) -> std::io::Result<()> {
     let text = std::fs::read_to_string(SCHEMES_FILE).unwrap_or_default();
@@ -47,7 +56,7 @@ async fn main() {
         let inner = Scheme { name: String::from("triplets"), division, bars };
         let away = vec2(-1.0, -1.0);
         for t in &times {
-            draw_frame(&grid, &groups, 1, &schemes[0], *t, "snapshot");
+            draw_frame(&grid, &plan_for(&groups, 1, &schemes[0], &grid), &schemes[0], *t, "snapshot");
             draw_seek_bar(&seek_bar(), &grid, *t, analysis.duration, false);
             draw_button_bar(&schemes, 0, false, away);
             get_screen_data().export_png(&format!("{out}/{t:.2}.png"));
@@ -55,7 +64,7 @@ async fn main() {
         }
         let shots: [(&str, Box<dyn Fn()>); 3] = [
             ("menu", Box::new(|| {
-                draw_frame(&grid, &groups, 1, &schemes[0], first, "snapshot");
+                draw_frame(&grid, &plan_for(&groups, 1, &schemes[0], &grid), &schemes[0], first, "snapshot");
                 draw_seek_bar(&seek_bar(), &grid, first, analysis.duration, false);
                 draw_button_bar(&schemes, 0, true, dropdown_item(1).center());
             })),
@@ -64,7 +73,7 @@ async fn main() {
                 draw_editor(&ed, &schemes, vec2(-1.0, -1.0));
             })),
             ("inner", Box::new(|| {
-                draw_frame(&grid, &groups, 1, &inner, first, "snapshot");
+                draw_frame(&grid, &plan_for(&groups, 1, &inner, &grid), &inner, first, "snapshot");
                 draw_seek_bar(&seek_bar(), &grid, first, analysis.duration, false);
             })),
         ];
@@ -89,6 +98,9 @@ async fn main() {
     let mut anchors: Vec<f64> = Vec::new();
     let mut anchors_base: Vec<f64> = Vec::new();
     let mut seed: u64 = mix(get_time().to_bits());
+    // every word of the song, worked out up front so none repeats, and what it was worked out from
+    let mut plan = plan_for(&groups, seed, &schemes[0], &grid);
+    let mut plan_key: Option<(u64, Scheme, usize)> = None;
     let mut status = String::from("auto grid");
     let mut scheme: usize = 0;
     let mut menu_open = false;
@@ -136,7 +148,7 @@ async fn main() {
             }
             match &editor {
                 Some(ed) => draw_editor(ed, &schemes, mouse.into()),
-                None => draw_frame(&grid, &groups, seed, &schemes[scheme], song_time, &status),
+                None => draw_frame(&grid, &plan, &schemes[scheme], song_time, &status),
             }
             next_frame().await;
             continue;
@@ -206,7 +218,13 @@ async fn main() {
             anchors.clear();
             status = String::from("auto grid");
         }
-        draw_frame(&grid, &groups, seed, &schemes[scheme], pos, &status);
+        // replan only when something the plan depends on changed: new words, another scheme, or a moved start
+        let key = (seed, schemes[scheme].clone(), word_bars(&grid));
+        if plan_key.as_ref() != Some(&key) {
+            plan = plan_for(&groups, seed, &schemes[scheme], &grid);
+            plan_key = Some(key);
+        }
+        draw_frame(&grid, &plan, &schemes[scheme], pos, &status);
         draw_seek_bar(&bar, &grid, pos, analysis.duration, drag.is_some());
         draw_button_bar(&schemes, scheme, menu_open, mouse.into());
         next_frame().await

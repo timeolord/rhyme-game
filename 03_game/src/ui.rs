@@ -1,6 +1,6 @@
 // everything drawn on screen: the scrolling bars, the seek bar, the scheme dropdown and the scheme editor
 use crate::grid::{BEATS_PER_BAR, Grid, index_at, local_bpm, nearest_index, start_bar};
-use crate::scheme::{Bar, DIVISIONS, Group, Scheme, empty_bar, remap, word_for_cell};
+use crate::scheme::{Bar, DIVISIONS, Plan, Scheme, empty_bar, remap};
 use macroquad::prelude::*;
 
 // how long rows take to glide up one slot when a new bar starts
@@ -80,12 +80,14 @@ fn slot_alpha(s: f32) -> f32 {
 // a row is one bar with its slots spread evenly: a rhyme word where the scheme has a letter, a beat dot on each beat,
 // and a small tick on the slots between beats; intro bars are dots and ticks only
 #[allow(clippy::too_many_arguments)]
-fn draw_row(groups: &[Group], seed: u64, scheme: &Scheme, word_bar: Option<usize>, y: f32, alpha: f32, now: bool, in_slot: Option<usize>) {
+fn draw_row(plan: &Plan, scheme: &Scheme, word_bar: Option<usize>, y: f32, alpha: f32, now: bool, in_slot: Option<usize>) {
     let div = scheme.division;
     let slots = BEATS_PER_BAR * div;
     let slot_w = (screen_width() - 80.0) / slots as f32;
     let cx = |s: usize| 40.0 + slot_w * (s as f32 + 0.5);
-    let words: Vec<Option<(u8, &str)>> = (0..slots).map(|s| word_bar.and_then(|b| scheme.bars[b % scheme.bars.len()][s].zip(word_for_cell(groups, seed, scheme, b, s)))).collect();
+    let words: Vec<Option<(u8, &str)>> = (0..slots)
+        .map(|s| word_bar.and_then(|b| scheme.bars[b % scheme.bars.len()][s].zip(plan.get(b).and_then(|row| row.get(s).copied().flatten()))))
+        .collect();
     let taken: Vec<usize> = (0..slots).filter(|&s| words[s].is_some()).collect();
     // a word may spread until halfway to the next word, or to the window edge
     let room = |s: usize| {
@@ -120,7 +122,7 @@ fn draw_row(groups: &[Group], seed: u64, scheme: &Scheme, word_bar: Option<usize
     });
 }
 
-pub fn draw_frame(g: &Grid, groups: &[Group], seed: u64, scheme: &Scheme, pos: f64, status: &str) {
+pub fn draw_frame(g: &Grid, plan: &Plan, scheme: &Scheme, pos: f64, status: &str) {
     clear_background(BG);
     let h = screen_height();
     let bar = index_at(&g.downbeats, pos);
@@ -143,7 +145,7 @@ pub fn draw_frame(g: &Grid, groups: &[Group], seed: u64, scheme: &Scheme, pos: f
         let alpha = slot_alpha(slot);
         if alpha > 0.0 {
             let word_bar = (k >= first).then(|| k - first);
-            draw_row(groups, seed, scheme, word_bar, (y_now + slot * spacing).round(), alpha, bar == Some(k), in_slot);
+            draw_row(plan, scheme, word_bar, (y_now + slot * spacing).round(), alpha, bar == Some(k), in_slot);
         }
     });
 

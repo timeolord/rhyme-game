@@ -8,6 +8,6 @@
 - The schemes live in [schemes.txt](schemes.txt), one per line with an optional name. Pick one from the dropdown in the top right or cycle with `s`. Make your own with the editor (`e` or the edit button): pick a split, paint the grid with A to D, start from any existing scheme, then play it right away or save it to the file under a name.
 - Each letter has its own color (a orange, b blue, c green, d pink, e yellow, f violet), so you can see which bars rhyme together.
 - Words start at the first full bar at or after `start`; bars before it are intro.
-- Within a group only the 12 most common words are used, so prompts stay sayable.
+- No word appears twice in a song. Every word is planned up front: each block picks rhyme groups that still have enough unused words and hands out the most common unused ones first. `n` plans a fresh set, and changing the scheme or the start bar replans.
 
-The logic lives in `03_game/src/scheme.rs` (`parse_pattern`, `group_for`, `word_for_cell`, `upsert_line`) and the editor in `03_game/src/ui.rs`. A scheme added to `schemes.txt` by hand is picked up the next time the game starts.
+The logic lives in `03_game/src/scheme.rs` (`parse_pattern`, `plan_words`, `upsert_line`) and the editor in `03_game/src/ui.rs`. A scheme added to `schemes.txt` by hand is picked up the next time the game starts.
