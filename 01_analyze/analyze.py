@@ -24,20 +24,34 @@ def fit_bpm(beats: np.ndarray) -> float:
     return 60.0 / np.polyfit(np.arange(len(beats)), beats, 1)[0]
 
 
+def track(beats: np.ndarray, anchor: float, period: float) -> tuple[list[float], int]:
+    # walk forward one period at a time and snap to a detection only when it lands close to where the beat should be,
+    # otherwise place the beat where it should be, so doubled, missing or shifted detections can't knock the grid off
+    kept, hits = [anchor], 0
+    while kept[-1] + 0.5 * period < beats[-1]:
+        expected = kept[-1] + period
+        i = int(np.searchsorted(beats, expected))
+        nearest = min(beats[max(i - 1, 0):i + 1], key=lambda b: abs(b - expected))
+        hit = abs(nearest - expected) < 0.15 * period
+        kept.append(float(nearest) if hit else expected)
+        hits += hit
+        # the period is the slope over the last 32 beats, slow enough to ride out shifts and still follow tempo changes
+        n = min(len(kept), 33)
+        period = (kept[-1] - kept[-n]) / (n - 1) if n > 8 else period
+    return kept, hits
+
+
+def track_both(beats: np.ndarray, anchor: float, period: float) -> tuple[list[float], int]:
+    (forward, a), (backward, b) = track(beats, anchor, period), track(-beats[::-1], -anchor, period)
+    return [-x for x in backward[:0:-1]] + forward, a + b
+
+
 def normalize_beats(beats: np.ndarray) -> np.ndarray:
-    # the tracker flips octave in half time sections, so keep one beat level throughout:
-    # drop beats that come too soon, fill gaps that are a multiple of the period, and let the
-    # reference period follow a running median so real tempo changes still get through
+    # the tracker flips octave in half time sections and sometimes slides a 16th off for a few bars, so lock one grid
+    # onto the whole song: track out from several anchors and keep the grid that agrees with the most detections
     period = float(np.median(np.diff(beats)))
-    kept = [float(beats[0])]
-    for b in map(float, beats[1:]):
-        gap = b - kept[-1]
-        if gap < 0.6 * period:
-            continue
-        steps = max(1, round(gap / period))
-        kept += [kept[-1] + gap * k / steps for k in range(1, steps + 1)]
-        period = float(np.median(np.diff(kept[-17:])))
-    return np.asarray(kept)
+    grid = np.asarray(max((track_both(beats, float(a), period) for a in beats[::4]), key=lambda r: r[1])[0])
+    return grid[grid >= 0]
 
 
 def sticky(values: list[int], hold: int) -> list[int]:
@@ -54,6 +68,9 @@ def rebuild_downbeats(beats: np.ndarray, downbeats: np.ndarray) -> np.ndarray:
     # snap each detected downbeat to a beat, take its bar position as index mod 4, smooth that, then put a 1 every 4 beats
     idx = np.searchsorted(beats, downbeats).clip(1, len(beats) - 1)
     idx = np.where(np.abs(beats[idx - 1] - downbeats) < np.abs(beats[idx] - downbeats), idx - 1, idx)
+    # downbeats far from any grid beat came from a stretch where the tracker slid off, so they say nothing about the bar
+    close = np.abs(beats[idx] - downbeats) < 0.15 * float(np.median(np.diff(beats)))
+    idx = idx[close] if close.any() else idx
     phases = sticky([int(i) % 4 for i in idx], 3)
     # each beat takes the phase of the most recent detected downbeat, the first one also covers the intro
     owner = np.searchsorted(idx, np.arange(len(beats)), side="right").clip(1, len(idx)) - 1
