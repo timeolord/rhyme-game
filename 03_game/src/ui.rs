@@ -244,10 +244,12 @@ pub enum Control {
     Half,
     Double,
     NewWords,
+    Slant,
+    Multi,
     AutoGrid,
 }
 
-const CONTROLS: [Control; 11] = [
+const CONTROLS: [Control; 13] = [
     Control::PlayPause,
     Control::Restart,
     Control::Tap,
@@ -258,6 +260,8 @@ const CONTROLS: [Control; 11] = [
     Control::Half,
     Control::Double,
     Control::NewWords,
+    Control::Slant,
+    Control::Multi,
     Control::AutoGrid,
 ];
 
@@ -277,6 +281,8 @@ fn control_label(c: Control, playing: bool) -> &'static str {
         Control::Half => "half",
         Control::Double => "double",
         Control::NewWords => "new words",
+        Control::Slant => "slant",
+        Control::Multi => "multi",
         Control::AutoGrid => "auto grid",
     }
 }
@@ -294,6 +300,8 @@ pub fn control_hint(c: Control) -> &'static str {
         Control::Half => "half time, every two bars become one",
         Control::Double => "double time, every bar becomes two",
         Control::NewWords => "a fresh set of rhyme words",
+        Control::Slant => "slant rhymes: only the vowels have to match, nation with vacant",
+        Control::Multi => "multisyllable rhymes: the syllable before the stress rhymes too, location with rotation",
         Control::AutoGrid => "drop taps and nudges, back to the analyzed grid",
     }
 }
@@ -323,11 +331,11 @@ pub fn control_at(mouse: Vec2) -> Option<Control> {
     control_rects().0.into_iter().find(|(_, r)| r.contains(mouse)).map(|(c, _)| c)
 }
 
-// tapping lights the tap button while a run of taps is going
-pub fn draw_controls(playing: bool, tapping: bool, mouse: Vec2) {
+// tapping lights the tap button while a run of taps is going, and the rhyme toggles light while on
+pub fn draw_controls(playing: bool, tapping: bool, mode: Mode, mouse: Vec2) {
     let (rects, scale) = control_rects();
     rects.into_iter().for_each(|(c, r)| {
-        let active = c == Control::Tap && tapping;
+        let active = c == Control::Tap && tapping || c == Control::Slant && mode.slant || c == Control::Multi && mode.multi;
         draw_rectangle(r.x, r.y, r.w, r.h, if r.contains(mouse) || active { HOVER } else { PANEL });
         draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, if active { ORANGE } else { EDGE });
         fitted(control_label(c, playing), r.x + r.w / 2.0, r.y + r.h / 2.0, 18.0 * scale.max(0.7), r.w - 4.0, WHITE);
@@ -614,35 +622,8 @@ pub fn draw_editor(ed: &Editor, templates: &[Scheme], mouse: Vec2) {
     draw_dropdown(templates, ed.template, ed.menu_open, None, mouse);
 }
 
-// toggles for how loose rhymes may be, left of the edit button
-pub fn slant_button() -> Rect {
-    Rect::new(screen_width() - 480.0, 14.0, 70.0, 32.0)
-}
-
-pub fn multi_button() -> Rect {
-    Rect::new(screen_width() - 404.0, 14.0, 70.0, 32.0)
-}
-
-pub fn mode_click(mode: Mode, mouse: Vec2) -> Mode {
-    match (slant_button().contains(mouse), multi_button().contains(mouse)) {
-        (true, _) => Mode { slant: !mode.slant, ..mode },
-        (_, true) => Mode { multi: !mode.multi, ..mode },
-        _ => mode,
-    }
-}
-
-pub fn mode_hint(mouse: Vec2) -> Option<&'static str> {
-    match (slant_button().contains(mouse), multi_button().contains(mouse)) {
-        (true, _) => Some("slant rhymes: only the vowels have to match, nation with vacant"),
-        (_, true) => Some("multisyllable rhymes: the syllable before the stress rhymes too, location with rotation"),
-        _ => None,
-    }
-}
-
-// the top right controls in the game view: rhyme toggles, edit button and scheme dropdown
-pub fn draw_button_bar(schemes: &[Scheme], selected: usize, open: bool, mode: Mode, random: &RandomView, mouse: Vec2) {
-    draw_button(slant_button(), "slant", mouse, mode.slant);
-    draw_button(multi_button(), "multi", mouse, mode.multi);
+// the top right controls in the game view: edit button and scheme dropdown
+pub fn draw_button_bar(schemes: &[Scheme], selected: usize, open: bool, random: &RandomView, mouse: Vec2) {
     draw_button(edit_button(), "edit", mouse, false);
     draw_dropdown(schemes, selected, open, Some(random), mouse);
 }

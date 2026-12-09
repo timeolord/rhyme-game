@@ -71,8 +71,8 @@ async fn snapshots(args: &[String], analysis: &Analysis, words: &[Word], groups:
         for t in &times {
             draw_frame(&grid, &plan_for(words, groups, 1, &[&schemes[0]], &grid), &schemes[0].name, *t, "snapshot");
             draw_seek_bar(&seek_bar(), &grid, *t, analysis.duration, false);
-            draw_controls(true, false, away);
-            draw_button_bar(&schemes, 0, false, PERFECT, &RandomView { picked: &[], on: false }, away);
+            draw_controls(true, false, PERFECT, away);
+            draw_button_bar(&schemes, 0, false, &RandomView { picked: &[], on: false }, away);
             draw_top_left(0.8, away);
             get_screen_data().export_png(&format!("{out}/{t:.2}.png"));
             next_frame().await;
@@ -82,7 +82,7 @@ async fn snapshots(args: &[String], analysis: &Analysis, words: &[Word], groups:
             ("menu", Box::new(|| {
                 draw_frame(&grid, &plan_for(words, groups, 1, &[&schemes[0]], &grid), &schemes[0].name, first, "snapshot");
                 draw_seek_bar(&seek_bar(), &grid, first, analysis.duration, false);
-                draw_button_bar(&schemes, 0, true, PERFECT, &RandomView { picked: &[], on: false }, dropdown_item(1).center());
+                draw_button_bar(&schemes, 0, true, &RandomView { picked: &[], on: false }, dropdown_item(1).center());
             })),
             ("editor", Box::new(|| {
                 let ed = Editor { bars: inner.bars.clone(), division: inner.division, name: String::from("triplets"), ..new_editor(&schemes, 0) };
@@ -93,7 +93,7 @@ async fn snapshots(args: &[String], analysis: &Analysis, words: &[Word], groups:
                 let plan = plan_for(words, groups, 1, &blocks, &grid);
                 let owned: Vec<Scheme> = blocks.into_iter().cloned().collect();
                 draw_frame(&grid, &plan, &playing_name(&plan, &owned, true, &grid, first), first, "snapshot");
-                draw_button_bar(schemes, 0, true, PERFECT, &RandomView { picked: &all_names[..5], on: true }, dropdown_item(3).center());
+                draw_button_bar(schemes, 0, true, &RandomView { picked: &all_names[..5], on: true }, dropdown_item(3).center());
             })),
             ("inner", Box::new(|| {
                 draw_frame(&grid, &plan_for(words, groups, 1, &[&inner], &grid), &inner.name, first, "snapshot");
@@ -297,10 +297,6 @@ async fn main() {
         if is_mouse_button_released(MouseButton::Left) && volume_bar().contains(mouse.into()) {
             let _ = store(VOLUME_KEY, &format!("{volume:.2}"));
         }
-        if is_mouse_button_pressed(MouseButton::Left) && !menu_open && mode_click(mode, mouse.into()) != mode {
-            mode = mode_click(mode, mouse.into());
-            let _ = store(MODE_KEY, &[(mode.slant, "slant"), (mode.multi, "multi")].iter().filter(|m| m.0).map(|m| m.1).collect::<Vec<_>>().join(" "));
-        }
         if is_mouse_button_pressed(MouseButton::Left) && edit_button().contains(mouse.into()) {
             // drop anything typed before, so it doesn't land in the name
             std::iter::from_fn(get_char_pressed).for_each(drop);
@@ -370,6 +366,10 @@ async fn main() {
             Some(Control::Half) => s.grid = half_time(&s.grid),
             Some(Control::Double) => s.grid = double_time(&s.grid),
             Some(Control::NewWords) => seed = mix(seed),
+            Some(c @ (Control::Slant | Control::Multi)) => {
+                mode = if c == Control::Slant { Mode { slant: !mode.slant, ..mode } } else { Mode { multi: !mode.multi, ..mode } };
+                let _ = store(MODE_KEY, &[(mode.slant, "slant"), (mode.multi, "multi")].iter().filter(|m| m.0).map(|m| m.1).collect::<Vec<_>>().join(" "));
+            }
             Some(Control::AutoGrid) => {
                 s.grid = s.auto.clone();
                 s.taps.clear();
@@ -394,11 +394,11 @@ async fn main() {
             plan_key = Some(key);
         }
         // hovering a button explains it in the status line
-        let hint = (!menu_open).then(|| control_at(mouse.into()).map(control_hint).or_else(|| mode_hint(mouse.into()))).flatten();
+        let hint = (!menu_open).then(|| control_at(mouse.into()).map(control_hint)).flatten();
         draw_frame(&s.grid, &plan, &playing_name(&plan, plan_key.as_ref().map_or(&[], |k| &k.1), random, &s.grid, pos), pos, hint.unwrap_or(&status));
         draw_seek_bar(&bar, &s.grid, pos, s.duration, s.drag.is_some());
-        draw_controls(s.player.playing(), tapping, mouse.into());
-        draw_button_bar(&schemes, scheme, menu_open, mode, &RandomView { picked: &picked, on: random }, mouse.into());
+        draw_controls(s.player.playing(), tapping, mode, mouse.into());
+        draw_button_bar(&schemes, scheme, menu_open, &RandomView { picked: &picked, on: random }, mouse.into());
         draw_top_left(volume, mouse.into());
         next_frame().await
     }
