@@ -1,4 +1,5 @@
-// drives a headless chromium through the whole page over the devtools protocol and screenshots the running game
+// drives chromium through the whole page over the devtools protocol: a test beat gets added, analyzed and played, then
+// the game's own beat menu is clicked to replay it from the library. prints timings and saves screenshots
 // usage: deno run --allow-net --allow-write 04_web/check_site.js <debug port> <page url> <screenshot.png>
 const [port, url, shot] = Deno.args;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -29,61 +30,66 @@ ws.onmessage = ({ data }) => {
 };
 const send = (method, params = {}) => new Promise((r) => (pending.set(++next, r), ws.send(JSON.stringify({ id: next, method, params }))));
 const evaluate = async (expr) => (await send("Runtime.evaluate", { expression: expr, returnByValue: true })).result?.value;
+const capture = async (path) => {
+  const { data } = await send("Page.captureScreenshot", { format: "png" });
+  await Deno.writeFile(path, Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+};
+const click = async (x, y) => {
+  for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+};
+const since = (t) => `${((Date.now() - t) / 1000).toFixed(1)}s`;
+
+// prints every event the page sends the game until one of the given kinds shows up
+const waitFor = async (kinds, t0, limit = 240000, from = null) => {
+  let seen = from ?? (await evaluate("sent.length"));
+  let menuShot = false;
+  while (Date.now() - t0 < limit) {
+    await sleep(250);
+    const fresh = JSON.parse((await evaluate(`JSON.stringify(sent.slice(${seen}))`)) ?? "[]");
+    seen += fresh.length;
+    for (const e of fresh) {
+      console.log(`${since(t0)}  ${e.kind}${e.text ? ": " + e.text : ""}${e.beats ? ": " + e.beats.map((b) => b.name).join(", ") : ""}`);
+      if (!menuShot && e.kind === "status" && e.text.startsWith("analyzing")) {
+        await capture(shot.replace(/\.png$/, "-menu.png"));
+        menuShot = true;
+      }
+      if (kinds.includes(e.kind)) return e.kind;
+    }
+  }
+  return "timeout";
+};
 
 await send("Runtime.enable");
 await send("Page.enable");
 const t0 = Date.now();
 await send("Page.navigate", { url });
-
-let last = "";
-let setupShot = false;
-for (;;) {
-  await sleep(500);
-  const s = await evaluate(`JSON.stringify({ playing: document.querySelector("#setup").hidden === true, model: document.querySelector("#model-status").textContent, analysis: document.querySelector("#analysis-status").textContent, error: document.querySelector("#error").hidden ? "" : document.querySelector("#error").textContent })`);
-  if (s === undefined) continue;
-  const state = JSON.parse(s);
-  const line = `${state.model} | ${state.analysis}${state.error ? " | " + state.error : ""}`;
-  if (line !== last) console.log(`${((Date.now() - t0) / 1000).toFixed(1)}s  ${line}`);
-  // one picture of the setup screen while the beat is being analyzed
-  if (!setupShot && state.analysis.startsWith("analyzing")) {
-    const { data } = await send("Page.captureScreenshot", { format: "png" });
-    await Deno.writeFile(shot.replace(/\.png$/, "-setup.png"), Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
-    setupShot = true;
-  }
-  last = line;
-  if (state.playing === true || state.error || Date.now() - t0 > 240000) {
-    console.log(`${((Date.now() - t0) / 1000).toFixed(1)}s  ${state.playing ? "game running" : state.error ? "stopped on error" : "gave up waiting"}`);
-    break;
-  }
-}
-console.log(`page state ${await evaluate("JSON.stringify({ setupHidden: $('setup').hidden, newBeatHidden: $('new-beat').hidden, hasBuffer: !!player.buffer, playing: player.playing, offset: player.offset, waiting: [...channels.keys()], error: $('error').textContent, drop: $('drop-text').textContent })")}`);
-console.log(`audio context ${await evaluate("player.ctx && player.ctx.state")}, sample rate ${await evaluate("player.ctx && player.ctx.sampleRate")}`);
-const clock1 = await evaluate("player.ctx.currentTime");
-await sleep(1000);
-console.log(`audio clock ${clock1} then ${await evaluate("player.ctx.currentTime")} a second later, playing ${await evaluate("player.playing")}`);
-const adapter = (await send("Runtime.evaluate", { expression: "navigator.gpu.requestAdapter().then(a => JSON.stringify({ vendor: a.info.vendor, architecture: a.info.architecture, device: a.info.device, description: a.info.description }))", awaitPromise: true, returnByValue: true })).result?.value;
+await sleep(500);
+const first = await waitFor(["ready", "failed"], t0, 240000, 0);
+console.log(`${since(t0)}  ${first === "ready" ? "game running" : first === "failed" ? "stopped on error" : "gave up waiting"}`);
+console.log(`audio context ${await evaluate("player.ctx && player.ctx.state")}, sample rate ${await evaluate("player.ctx && player.ctx.sampleRate")}, beat ${await evaluate("player.buffer && player.buffer.duration.toFixed(1)")}s at ${await evaluate("player.buffer && player.buffer.sampleRate")} hz`);
+const adapter = (await send("Runtime.evaluate", { expression: "navigator.gpu.requestAdapter().then(a => JSON.stringify({ vendor: a.info.vendor, architecture: a.info.architecture, description: a.info.description }))", awaitPromise: true, returnByValue: true })).result?.value;
 console.log(`webgpu adapter ${adapter}`);
+console.log(`library ids ${await send("Runtime.evaluate", { expression: "library.list().then((l) => JSON.stringify(l.map((b) => [b.id.slice(0, 8), b.name])))", awaitPromise: true, returnByValue: true }).then((r) => r.result?.value)}`);
+console.log(`stored grid ${await send("Runtime.evaluate", { expression: "library.list().then((l) => { const a = JSON.parse(l[0].analysis); return JSON.stringify({ covers_the_beat: Math.abs(a.duration - player.buffer.duration) < 0.1, bpm: a.bpm, start: a.start, duration: a.duration, beats: a.beats.length, downbeats: a.downbeats.length, first: a.beats.slice(0, 4) }); })", awaitPromise: true, returnByValue: true }).then((r) => r.result?.value)}`);
+const timing = await send("Runtime.evaluate", { expression: "(async () => { const bytes = await library.audio((await library.list())[0].id); const t = performance.now(); await ask({ type: 'decode', bytes: bytes.slice(0) }); const d = performance.now(); await ask({ type: 'analyze' }); return [d - t, performance.now() - d]; })()", awaitPromise: true, returnByValue: true });
+console.log(timing.exceptionDetails ? `timing failed: ${timing.exceptionDetails.exception?.description}` : `decode ${(timing.result.value[0] / 1000).toFixed(2)}s, resample and analyze ${(timing.result.value[1] / 1000).toFixed(2)}s`);
 // a second analysis of the same beat in the same page shows the cost once kernels are compiled
-const againRes = await send("Runtime.evaluate", { expression: "(async () => { const t = performance.now(); await analyzeInWorker(await analysisAudio(player.buffer)); return performance.now() - t; })()", awaitPromise: true, returnByValue: true });
-console.log(againRes.exceptionDetails ? `second analysis failed: ${againRes.exceptionDetails.exception?.description}` : `second analysis of the same beat ${(againRes.result.value / 1000).toFixed(2)}s`);
+const again = await send("Runtime.evaluate", { expression: "(async () => { const t = performance.now(); await ask({ type: 'analyze' }); return performance.now() - t; })()", awaitPromise: true, returnByValue: true });
+console.log(again.exceptionDetails ? `second analysis failed: ${again.exceptionDetails.exception?.description}` : `second analysis of the same beat ${(again.result.value / 1000).toFixed(2)}s`);
 const p1 = await evaluate("position()");
 await sleep(3000);
 const p2 = await evaluate("position()");
 console.log(`audio position ${p1?.toFixed(2)}s then ${p2?.toFixed(2)}s three seconds later`);
-const capture = async (path) => {
-  const { data } = await send("Page.captureScreenshot", { format: "png" });
-  await Deno.writeFile(path, Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
-};
 await capture(shot);
 
-// back to setup: the beat should now be in the saved list, and playing it again should skip the analysis
-await evaluate("document.querySelector('#new-beat').click()");
+// the game's beats button, then the first row of its menu (positions from 03_game/src/ui.rs at this window size)
+await click(40, 30);
 await sleep(500);
-console.log(`saved beats listed: ${await evaluate("JSON.stringify([...document.querySelectorAll('#saved option')].map((o) => o.textContent))")}`);
 await capture(shot.replace(/\.png$/, "-library.png"));
+const width = await evaluate("innerWidth");
 const t1 = Date.now();
-await evaluate("document.querySelector('#play-saved').click()");
-while (!(await evaluate("document.querySelector('#setup').hidden === true")) && Date.now() - t1 < 60000) await sleep(100);
-console.log(`replaying the saved beat took ${((Date.now() - t1) / 1000).toFixed(2)}s, status said: ${await evaluate("document.querySelector('#analysis-status').textContent")}`);
+await click(Math.max(16, (width - 640) / 2) + 100, 254);
+const second = await waitFor(["ready", "failed"], t1, 60000);
+console.log(`replaying from the game's beat menu: ${second} after ${since(t1)}`);
 console.log(problems.length ? `console problems:\n  ${[...new Set(problems)].join("\n  ")}` : "no console errors");
 ws.close();

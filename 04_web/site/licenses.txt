@@ -34,3 +34,9 @@ word frequencies: wordfreq by Robyn Speer, whose data is under CC BY-SA 4.0. The
 words wordfreq rates as common and orders them by its frequencies.
 https://github.com/rspeer/wordfreq
 https://creativecommons.org/licenses/by-sa/4.0/
+
+audio decoding: Symphonia (https://github.com/pdeljanov/Symphonia) and symphonia-opus
+(https://github.com/jiztastamablastamarang/symphonia-opus), both under the Mozilla Public License 2.0, used unmodified.
+Their source is available at those links. https://www.mozilla.org/en-US/MPL/2.0/
+
+resampling: rubato by Henrik Enquist, under the MIT license. https://github.com/HEnquist/rubato

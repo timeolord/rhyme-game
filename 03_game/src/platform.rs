@@ -26,8 +26,8 @@ pub enum Event {
     Library(Vec<Entry>),
     // what the beat tracker is up to, with how far along when that is known
     Status(String, Option<f32>),
-    // a beat ready to go: its grid json and its player, already playing
-    Ready(String, Player),
+    // a beat ready to go: its id, its grid json and its player, already playing
+    Ready(String, String, Player),
     Failed(String),
 }
 
@@ -38,7 +38,7 @@ pub enum Event {
 enum PageEvent {
     Library { beats: Vec<Entry> },
     Status { text: String, progress: Option<f32> },
-    Ready { json: String },
+    Ready { id: String, json: String },
     Failed { text: String },
 }
 
@@ -117,7 +117,7 @@ mod native {
 
     enum Reply {
         Event(Event),
-        Ready(String, Decoded),
+        Ready(String, String, Decoded),
     }
 
     // the library is beats/ itself, the tracker runs on a thread of its own the way the page runs it in a worker
@@ -144,8 +144,8 @@ mod native {
                 .into_iter()
                 .map(|r| match r {
                     Reply::Event(e) => e,
-                    Reply::Ready(json, d) => match self.play(&d) {
-                        Ok(p) => Event::Ready(json, p),
+                    Reply::Ready(id, json, d) => match self.play(&d) {
+                        Ok(p) => Event::Ready(id, json, p),
                         Err(e) => Event::Failed(format!("could not play it: {e}")),
                     },
                 })
@@ -268,10 +268,10 @@ mod native {
             };
             known = scan();
             say(Event::Library(known.iter().map(|k| k.entry.clone()).collect()));
-            let result = opened.map(|r| r.and_then(|id| known.iter().find(|k| k.entry.id == id).ok_or_else(|| String::from("that beat is gone")).and_then(|k| open(&tracker, k, &say))));
+            let result = opened.map(|r| r.and_then(|id| known.iter().find(|k| k.entry.id == id).ok_or_else(|| String::from("that beat is gone")).and_then(|k| open(&tracker, k, &say).map(|(json, d)| (k.entry.id.clone(), json, d)))));
             match result {
-                Some(Ok((json, decoded))) => {
-                    let _ = replies.send(Reply::Ready(json, decoded));
+                Some(Ok((id, json, decoded))) => {
+                    let _ = replies.send(Reply::Ready(id, json, decoded));
                     known = scan();
                     say(Event::Library(known.iter().map(|k| k.entry.clone()).collect()));
                 }
@@ -368,7 +368,7 @@ mod web {
                 .map(|line| match serde_json::from_str::<PageEvent>(&line) {
                     Ok(PageEvent::Library { beats }) => Event::Library(beats),
                     Ok(PageEvent::Status { text, progress }) => Event::Status(text, progress),
-                    Ok(PageEvent::Ready { json }) => Event::Ready(json, Player),
+                    Ok(PageEvent::Ready { id, json }) => Event::Ready(id, json, Player),
                     Ok(PageEvent::Failed { text }) => Event::Failed(text),
                     Err(e) => Event::Failed(format!("bad message from the page: {e}")),
                 })

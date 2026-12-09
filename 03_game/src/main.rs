@@ -155,8 +155,9 @@ async fn main() {
                 }
                 Event::Status(text, progress) => (menu_status, menu_progress, menu_failed) = (text, progress, false),
                 Event::Failed(text) => (menu_status, menu_progress, menu_failed, menu) = (text, None, true, true),
-                Event::Ready(json, mut player) => match serde_json::from_str::<Analysis>(&json) {
+                Event::Ready(id, json, mut player) => match serde_json::from_str::<Analysis>(&json) {
                     Ok(a) => {
+                        current = Some(id);
                         player.set_volume(volume);
                         session = Some(new_session(&a, player));
                         plan_key = None;
