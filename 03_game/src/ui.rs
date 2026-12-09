@@ -123,12 +123,28 @@ fn draw_row(plan: &Plan, bar: isize, y: f32, alpha: f32, now: bool, in_slot: Opt
         };
         draw_circle(cx(s), y + 14.0, size, color);
     });
+    // the whole word above its syllables, centred over the ones in this row, so a split word still reads at a glance;
+    // a word that is one syllable already reads as itself and gets no label
+    let mut spans: Vec<(usize, usize, usize, u8)> = Vec::new();
+    (0..slots).filter_map(|s| syl[s].map(|x| (s, x))).for_each(|(s, x)| match spans.last_mut() {
+        Some(last) if last.0 == x.word => last.2 = s,
+        _ => spans.push((x.word, s, s, x.letter)),
+    });
+    spans.iter().for_each(|&(word, from, to, letter)| {
+        let whole = plan.words.get(word).copied().unwrap_or("");
+        if from == to && syl[from].is_some_and(|x| x.text == whole) {
+            return;
+        }
+        let playing = now && in_slot.is_some_and(|i| (from..=to).contains(&i));
+        let width = cx(to) - cx(from) + slot_w;
+        fitted(whole, (cx(from) + cx(to)) / 2.0, y - 40.0, 18.0, width, dim(letter_color(letter), alpha * if playing { 1.0 } else { 0.6 }));
+    });
     // syllables float above their slot, shrinking when neighbours are close
     (0..slots).filter_map(|s| syl[s].map(|x| (s, x))).for_each(|(s, x)| {
         let landing = now && in_slot == Some(s);
         let (size, fade) = if x.stressed { (36.0, 1.0) } else { (26.0, 0.75) };
         let color = if landing { WHITE } else { dim(letter_color(x.letter), alpha * fade) };
-        fitted(x.text, cx(s), y - 14.0, if landing { size * 1.2 } else { size }, room(s), color);
+        fitted(x.text, cx(s), y - 12.0, if landing { size * 1.2 } else { size }, room(s), color);
     });
 }
 
@@ -149,7 +165,8 @@ pub fn draw_frame(g: &Grid, plan: &Plan, scheme: &Scheme, pos: f64, status: &str
     let since = bar.map_or(SCROLL_SECONDS, |b| pos - g.downbeats[b]);
     let p = (since / SCROLL_SECONDS).clamp(0.0, 1.0) as f32;
     let lag = (1.0 - p).powi(3);
-    let (y_now, spacing) = (h * 0.3, h * 0.12);
+    // rows are tall enough for the whole word, its syllables and the rhythm line, with a clear gap between rows
+    let (y_now, spacing) = (h * 0.3, h * 0.135);
 
     (n.saturating_sub(2)..=n + ROWS_AHEAD + 1).filter(|&k| k < g.downbeats.len().max(1)).for_each(|k| {
         let slot = k as f32 - n as f32 + lag;
@@ -161,7 +178,7 @@ pub fn draw_frame(g: &Grid, plan: &Plan, scheme: &Scheme, pos: f64, status: &str
 
     if n < first || bar.is_none() {
         let left = first - n;
-        centered(&format!("intro, words in {} bar{}", left, if left == 1 { "" } else { "s" }), y_now + (ROWS_AHEAD as f32 + 1.0) * spacing, 28.0, GRAY);
+        centered(&format!("intro, words in {} bar{}", left, if left == 1 { "" } else { "s" }), seek_bar().y - 26.0, 26.0, GRAY);
     }
 
     let name = if scheme.name.is_empty() { "unnamed" } else { &scheme.name };
