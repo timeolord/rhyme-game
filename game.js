@@ -1,56 +1,44 @@
-// the page side of the rhyme game: plays the beat, runs the analysis worker, and feeds the wasm game through the
-// functions it imports (see 03_game/src/platform.rs). gl.js from miniquad provides load, miniquad_add_plugin,
-// wasm_memory and UTF8ToString as globals.
+// the page side of the rhyme game, the browser half of 03_game/src/platform.rs: it keeps the beat library in
+// indexeddb, runs beat_model's tracker in worker.js (the same code the desktop runs on a thread), plays the decoded
+// beat with web audio, and keeps small settings in local storage. the game draws everything, including the beat menu.
+// gl.js from miniquad provides load, miniquad_add_plugin, wasm_memory and UTF8ToString as globals.
 "use strict";
 
 const MODEL_URL = "beat_this_final0.safetensors";
 // the model's real size; when the server compresses it, content-length is the smaller compressed size instead
 const MODEL_BYTES = 40.8e6;
 const MODEL_CACHE = "rhyme-game-model-v1";
-// stamped by 04_web/build_site.fish from the analysis wasm and the model, so stored analyses redo themselves when either changes
-const ANALYSIS_VERSION = "5e0790662b2c";
-const SCHEMES_KEY = "rhyme-game-schemes";
-const CHOICE_KEY = "rhyme-game-scheme";
-const ANALYSIS_RATE = 22050;
 
 const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const text = (ptr, len) => UTF8ToString(ptr, len);
+const bytesAt = (ptr, len) => new Uint8Array(wasm_memory.buffer, ptr, len).slice();
 
-// text waiting for the game on numbered channels: 0 a new beat's grid json, 1 the player's own saved schemes,
-// 2 the name of the scheme picked last time
-const channels = new Map();
-try {
-  [[1, SCHEMES_KEY], [2, CHOICE_KEY]].forEach(([channel, key]) => {
-    const saved = localStorage.getItem(key);
-    if (saved) channels.set(channel, new TextEncoder().encode(saved));
-  });
-} catch (_) {
-  // storage can be blocked, the game then starts from the templates
-}
+// what the game reads: channel 0 is a queue of events as json lines, channel 1 the answer to its last rg_stored
+const events = [];
+let reply = null;
+// what was sent, kept short for check_site.js
+const sent = [];
+const emit = (event) => (sent.push(event.kind === "ready" ? { kind: "ready" } : event), events.push(new TextEncoder().encode(JSON.stringify(event))));
+const status = (text, progress = null) => emit({ kind: "status", text, progress });
 
-const remember = (key, ptr, len) => {
-  try {
-    localStorage.setItem(key, UTF8ToString(ptr, len));
-  } catch (_) {
-    // blocked storage only means it lasts until the tab closes
-  }
-};
+// the beat loops through web audio; position is what you hear now, so output latency is taken off
+const player = { ctx: null, buffer: null, source: null, startedAt: 0, offset: 0, playing: false, listen: null, bus: null, volume: 0.8 };
 
-// the beat plays on a loop through web audio; position is what you hear now, so output latency is taken off
-const player = { ctx: null, buffer: null, source: null, startedAt: 0, offset: 0, playing: false, listen: null, bus: null };
-const VOLUME_KEY = "rhyme-game-volume";
-
-// the audio graph, made once with the context: the beat goes to the speakers through the volume control ("listen"),
-// and separately into "bus", which the recorder taps at full level no matter where the volume slider sits
+// the audio graph, made once with the context: the beat goes to the speakers through the volume ("listen"),
+// and separately into "bus", which the recorder taps at full level no matter where the volume sits
 const ensureGraph = () => {
   player.ctx = player.ctx || new AudioContext();
   if (!player.listen) {
     player.listen = player.ctx.createGain();
-    player.listen.gain.value = Number($("volume").value);
+    player.listen.gain.value = player.volume;
     player.listen.connect(player.ctx.destination);
     player.bus = player.ctx.createGain();
   }
   player.ctx.resume();
 };
+// the browser only lets audio start after the visitor has done something, so the context is made on the first click
+["pointerdown", "keydown"].forEach((e) => addEventListener(e, ensureGraph, { once: true }));
 
 const latency = () => (player.ctx ? (player.ctx.outputLatency || 0) + (player.ctx.baseLatency || 0) : 0);
 
@@ -101,30 +89,45 @@ const seek = (t) => {
   if (player.playing) startAt(player.offset);
 };
 
-miniquad_add_plugin({
-  name: "rhyme_game",
-  version: 1,
-  register_plugin: (importObject) => {
-    const env = importObject.env;
-    env.rg_audio_position = position;
-    env.rg_audio_playing = () => (player.playing ? 1 : 0);
-    env.rg_audio_pause = pause;
-    env.rg_audio_resume = resume;
-    env.rg_audio_seek = seek;
-    env.rg_message_len = (channel) => (channels.has(channel) ? channels.get(channel).length : -1);
-    env.rg_message_take = (channel, ptr) => {
-      const bytes = channels.get(channel);
-      channels.delete(channel);
-      new Uint8Array(wasm_memory.buffer, ptr, bytes.length).set(bytes);
-    };
-    env.rg_store_schemes = (ptr, len) => remember(SCHEMES_KEY, ptr, len);
-    env.rg_store_choice = (ptr, len) => remember(CHOICE_KEY, ptr, len);
-  },
-});
+const setVolume = (v) => {
+  player.volume = v;
+  if (player.listen) player.listen.gain.value = v;
+};
 
-const showError = (message) => {
-  $("error").textContent = message;
-  $("error").hidden = !message;
+// small settings: blocked storage only means they last until the tab closes
+const stored = (key) => {
+  try {
+    return localStorage.getItem(key);
+  } catch (_) {
+    return null;
+  }
+};
+const store = (key, value) => {
+  try {
+    localStorage.setItem(key, value);
+  } catch (_) {
+    // nothing to do
+  }
+};
+
+// the tracker worker, one request at a time; progress messages go to onProgress until the answer comes
+const worker = new Worker("worker.js", { type: "module" });
+let queue = Promise.resolve();
+const ask = (message, transfer = [], onProgress = () => {}) => {
+  const answer = queue.then(
+    () =>
+      new Promise((resolve, reject) => {
+        const onMessage = ({ data }) => {
+          if (data.type === "progress") return onProgress(data.done, data.total);
+          worker.removeEventListener("message", onMessage);
+          data.type === "error" ? reject(new Error(data.message)) : resolve(data);
+        };
+        worker.addEventListener("message", onMessage);
+        worker.postMessage(message, transfer);
+      }),
+  );
+  queue = answer.catch(() => {});
+  return answer;
 };
 
 // the model comes from the browser cache when it has been downloaded before, otherwise it streams in with progress
@@ -151,16 +154,7 @@ const fetchModel = async (onProgress) => {
   return bytes.buffer;
 };
 
-const worker = new Worker("worker.js", { type: "module" });
-const workerReady = new Promise((resolve, reject) => {
-  worker.addEventListener("message", ({ data }) => {
-    if (data.type === "ready") resolve(data.backend);
-    if (data.type === "error") reject(new Error(data.message));
-  });
-});
-
 const mb = (n) => (n / 1e6).toFixed(1);
-const params = new URLSearchParams(location.search);
 
 // how to get webgpu going in the browser this is, since the usual reason for the cpu fallback is that it is switched off
 const gpuHelp = (reason) => {
@@ -177,52 +171,17 @@ const gpuHelp = (reason) => {
   return `${linux ? "on linux most browsers ship webgpu switched off. " : ""}to use your gpu: ${steps} (${why})`;
 };
 
-const setupModel = async () => {
-  const weights = await fetchModel((got, total) => {
-    $("model-status").textContent = `downloading ${mb(got)} / ${mb(total)} MB`;
-    $("model-progress").value = got / total;
-  });
-  $("model-status").textContent = "loading the model";
-  $("model-progress").value = 1;
-  worker.postMessage({ type: "init", weights, allowGpu: !params.has("cpu") }, [weights]);
-  const backend = await workerReady;
+// resolves to the analysis version once the model is loaded
+const modelReady = (async () => {
+  const weights = await fetchModel((got, total) => status(`downloading the beat tracker, ${mb(got)} / ${mb(total)} MB, once per browser`, got / total));
+  status("loading the beat tracker");
+  const { backend, version } = await ask({ type: "init", weights, allowGpu: !params.has("cpu") }, [weights]);
   const gpu = backend === "webgpu";
-  $("model-status").textContent = gpu ? "ready, running on your gpu (webgpu)" : "ready, running on your cpu, so analysis is slower";
-  $("gpu-help").textContent = gpu ? "" : gpuHelp(backend);
-  $("gpu-help").hidden = gpu;
+  status(gpu ? "ready, running on your gpu" : `ready, running on your cpu, so analysis is slower. ${gpuHelp(backend)}`);
   if (!gpu) console.warn(`webgpu unavailable, using the cpu: ${backend}`);
-  return backend;
-};
-
-const modelReady = setupModel().catch((e) => {
-  showError(`could not load the beat tracker: ${e.message}`);
-  throw e;
-});
-
-// 22050 hz mono, what the beat tracker was trained on; web audio does the downmix and resampling
-const analysisAudio = async (buffer) => {
-  const offline = new OfflineAudioContext(1, Math.ceil(buffer.duration * ANALYSIS_RATE), ANALYSIS_RATE);
-  const src = offline.createBufferSource();
-  src.buffer = buffer;
-  src.connect(offline.destination);
-  src.start();
-  return (await offline.startRendering()).getChannelData(0);
-};
-
-const analyzeInWorker = (audio) =>
-  new Promise((resolve, reject) => {
-    const onMessage = ({ data }) => {
-      if (data.type === "progress") {
-        $("analysis-status").textContent = `analyzing, part ${data.done} of ${data.total}`;
-        $("analysis-progress").value = data.done / data.total;
-      } else if (data.type === "done" || data.type === "error") {
-        worker.removeEventListener("message", onMessage);
-        data.type === "done" ? resolve(data.json) : reject(new Error(data.message));
-      }
-    };
-    worker.addEventListener("message", onMessage);
-    worker.postMessage({ type: "analyze", audio }, [audio.buffer]);
-  });
+  return version;
+})();
+modelReady.catch((e) => emit({ kind: "failed", text: `could not load the beat tracker: ${e.message}` }));
 
 // the beat library: every beat added is kept in indexeddb with its analysis. "meta" holds the small part (name, date,
 // analysis) so listing is cheap, "audio" holds the original file bytes. both are keyed by the sha 256 of the file.
@@ -254,120 +213,111 @@ const library = {
   remove: (id) => request(["meta", "audio"], "readwrite", (m, a) => (m.delete(id), a.delete(id))),
 };
 
-const sha256 = async (bytes) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
-
-const refreshLibrary = async () => {
+const sendLibrary = async () => {
   const beats = (await library.list().catch(() => [])).sort((a, b) => b.added - a.added);
-  const select = $("saved");
-  select.replaceChildren(...beats.map((b) => Object.assign(document.createElement("option"), { value: b.id, textContent: `${b.name}  (${Math.floor(b.duration / 60)}:${String(Math.floor(b.duration % 60)).padStart(2, "0")})` })));
-  $("library").hidden = beats.length === 0;
+  emit({ kind: "library", beats: beats.map((b) => ({ id: b.id, name: b.name, duration: b.duration ?? null })) });
+};
+
+// interleaved samples from the worker into an audio buffer
+const toBuffer = ({ rate, channels, samples }) => {
+  const frames = Math.floor(samples.length / channels);
+  const buffer = player.ctx.createBuffer(channels, frames, rate);
+  for (let c = 0; c < channels; c++) {
+    const plane = new Float32Array(frames);
+    for (let i = 0; i < frames; i++) plane[i] = samples[i * channels + c];
+    buffer.copyToChannel(plane, c);
+  }
+  return buffer;
 };
 
 let busy = false;
 
-// decode the bytes, reuse the stored analysis when it was made by this exact analysis build, otherwise analyze and
-// store, then hand the grid to the game and start playing
-const playBytes = async (bytes, name) => {
+// decode the bytes in the worker, reuse the stored grid when this exact analysis made it, otherwise analyze and
+// store, then start playing and hand the grid to the game. the same steps as open() in platform.rs
+const openBytes = async (bytes, name) => {
   if (busy) return;
   busy = true;
-  showError("");
-  $("analysis").hidden = false;
   try {
-    // the audio context has to come from this click or drop, or the browser keeps it muted
     ensureGraph();
-    $("analysis-status").textContent = "decoding";
-    $("analysis-progress").value = 0;
-    const id = await sha256(bytes);
-    const known = await library.meta(id).catch(() => null);
-    const buffer = await player.ctx.decodeAudioData(bytes.slice(0));
-    const fresh = known && known.version === ANALYSIS_VERSION;
-    const json = fresh
-      ? known.analysis
-      : await (async () => {
-          const audio = await analysisAudio(buffer);
-          $("analysis-status").textContent = "waiting for the beat tracker";
-          await modelReady;
-          return analyzeInWorker(audio);
-        })();
-    const meta = { id, name: known ? known.name : name, added: Date.now(), size: bytes.byteLength, duration: buffer.duration, version: ANALYSIS_VERSION, analysis: json };
+    if (recording.recorder) recording.recorder.stop();
+    status(`decoding ${name}`);
+    const decoded = await ask({ type: "decode", bytes: bytes.slice(0) });
+    const known = await library.meta(decoded.id).catch(() => null);
+    const version = await modelReady;
+    const json =
+      known && known.version === version
+        ? known.analysis
+        : (await ask({ type: "analyze" }, [], (done, total) => status(`analyzing ${name}, part ${done} of ${total}`, done / total))).json;
+    const buffer = toBuffer(decoded);
+    const meta = { id: decoded.id, name: known ? known.name : name, added: Date.now(), size: bytes.byteLength, duration: buffer.duration, version, analysis: json };
     await library.save(meta, known ? null : bytes).catch((e) => console.warn(`could not keep the beat: ${e}`));
     if (!known && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-    refreshLibrary();
-    stopSource();
+    await sendLibrary();
+    pause();
     player.buffer = buffer;
-    channels.set(0, new TextEncoder().encode(json));
     startAt(0);
-    $("setup").hidden = true;
+    emit({ kind: "ready", id: decoded.id, json });
     $("top-bar").hidden = false;
-    $("glcanvas").focus();
   } catch (e) {
-    showError(`could not use that beat: ${e.message}`);
+    emit({ kind: "failed", text: `could not use ${name}: ${e.message}` });
   } finally {
     busy = false;
   }
 };
 
-const useFile = async (file) => {
-  if (!file) return;
-  $("drop-text").textContent = file.name;
-  playBytes(await file.arrayBuffer(), file.name.replace(/\.[^.]+$/, ""));
+const openStored = async (id) => {
+  const meta = await library.meta(id).catch(() => null);
+  const bytes = meta && (await library.audio(id).catch(() => null));
+  bytes ? openBytes(bytes, meta.name) : emit({ kind: "failed", text: "that beat is no longer stored" });
 };
 
-$("play-saved").addEventListener("click", async () => {
-  const id = $("saved").value;
-  const meta = id && (await library.meta(id));
-  const bytes = meta && (await library.audio(id));
-  bytes ? playBytes(bytes, meta.name) : showError("that beat is no longer stored");
-});
-$("remove-saved").addEventListener("click", async () => {
-  const id = $("saved").value;
-  if (id) await library.remove(id);
-  refreshLibrary();
-});
-$("file").addEventListener("change", (e) => useFile(e.target.files[0]));
-const drop = $("drop");
-drop.addEventListener("dragover", (e) => (e.preventDefault(), drop.classList.add("over")));
-drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-drop.addEventListener("drop", (e) => {
-  e.preventDefault();
-  e.stopPropagation();
-  drop.classList.remove("over");
-  useFile(e.dataTransfer.files[0]);
-});
-$("new-beat").addEventListener("click", () => {
-  if (recording.recorder) recording.recorder.stop();
-  pause();
-  $("file").value = "";
-  $("drop-text").textContent = "choose an audio file, or drop one here";
-  $("analysis").hidden = true;
-  $("setup").hidden = false;
-  $("top-bar").hidden = true;
-});
-refreshLibrary();
+const stem = (filename) => filename.replace(/\.[^.]+$/, "");
 
-// test hook: ?beat=<url> uses that file without clicking, for headless checks
+$("file").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (file) openBytes(await file.arrayBuffer(), stem(file.name));
+});
+
+miniquad_add_plugin({
+  name: "rhyme_game",
+  version: 2,
+  register_plugin: (importObject) => {
+    const env = importObject.env;
+    env.rg_audio_position = position;
+    env.rg_audio_playing = () => (player.playing ? 1 : 0);
+    env.rg_audio_pause = pause;
+    env.rg_audio_resume = resume;
+    env.rg_audio_seek = seek;
+    env.rg_audio_volume = setVolume;
+    env.rg_message_len = (channel) => (channel === 0 ? (events.length ? events[0].length : -1) : reply ? reply.length : -1);
+    env.rg_message_take = (channel, ptr) => {
+      const bytes = channel === 0 ? events.shift() : reply;
+      if (channel === 1) reply = null;
+      new Uint8Array(wasm_memory.buffer, ptr, bytes.length).set(bytes);
+    };
+    env.rg_stored = (ptr, len) => {
+      const value = stored(text(ptr, len));
+      reply = value === null ? null : new TextEncoder().encode(value);
+    };
+    env.rg_store = (kp, kl, vp, vl) => store(text(kp, kl), text(vp, vl));
+    env.rg_beats_open = (ptr, len) => openStored(text(ptr, len));
+    // the click that got here was a moment ago, which still counts as the visitor asking for the file chooser
+    env.rg_beats_add = () => $("file").click();
+    env.rg_beats_add_file = (np, nl, bp, bl) => openBytes(bytesAt(bp, bl).buffer, stem(text(np, nl)));
+    env.rg_beats_remove = (ptr, len) => library.remove(text(ptr, len)).catch(() => {}).then(sendLibrary);
+  },
+});
+
+sendLibrary();
+
+// test hook: ?beat=<url> adds that file without clicking, for headless checks
 const testBeat = params.get("beat");
 if (testBeat) {
   fetch(testBeat)
-    .then((r) => r.blob())
-    .then((b) => useFile(new File([b], testBeat.split("/").pop())));
+    .then((r) => r.arrayBuffer())
+    .then((b) => openBytes(b, stem(testBeat.split("/").pop())));
 }
-
-// volume only changes what you hear, it is remembered between visits
-try {
-  const saved = localStorage.getItem(VOLUME_KEY);
-  if (saved !== null) $("volume").value = saved;
-} catch (_) {
-  // no storage, the slider starts at its default
-}
-$("volume").addEventListener("input", () => {
-  if (player.listen) player.listen.gain.value = Number($("volume").value);
-  try {
-    localStorage.setItem(VOLUME_KEY, $("volume").value);
-  } catch (_) {
-    // the volume just won't be remembered
-  }
-});
 
 // recording: your microphone mixed with the beat, as audio only or with the game canvas as video. the mic is taken
 // raw (no echo cancellation, noise suppression or auto gain, they mangle rapping), so headphones keep the beat out of it.
