@@ -4,6 +4,8 @@
 # a pattern is one group of cells per bar, split by /: a letter is a rhyme word on that slot, . is empty
 # 4 cells per bar is one per beat, 8 is eighths, 12 is triplets, 16 is sixteenths
 # same letter rhymes, different letters never share a stressed vowel
+# a digit 1 to 4 alliterates: same digit starts with the same sound, different digits never do
+# ? is a free word that rhymes with nothing
 # a short form like AABB also works and puts each letter on beat 4
 ...A/...A/...B/...B couplets
 ...A/...B/...A/...B alternating
@@ -11,3 +13,12 @@
 ...A/...B/...B/...A enclosed
 ..../...A/..../...A even bars rhyme
 ....A....A../....A....A../....B....B../....B....B.. triplet couplets
+A.../A.../B.../B... on the one
+...A/..A./.A../A... staircase
+...A/A..B/B..C/C... chain
+.A.A/.A.A/.B.B/.B.B backbeat
+..../..../..../...A punchline
+...A...A...A...A/...A...A...A...A/...B...B...B...B/...B...B...B...B double time
+...A/...A/...B/...B/...A/...A/...C/...C eight bar return
+1..A/1..A/2..B/2..B head and tail
+..?A/..?A/..?B/..?B free word couplets
