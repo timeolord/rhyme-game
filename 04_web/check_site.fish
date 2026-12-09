@@ -23,9 +23,14 @@ env -u WAYLAND_DISPLAY xvfb-run -a -s "-screen 0 1280x800x24" (nix build --no-li
 set browser $last_pid
 deno run --allow-net --allow-write 04_web/check_site.js 9333 "http://127.0.0.1:8123/?beat="(string escape --style=url $beat) $argv[2]
 set result $status
-# killing xvfb-run leaves chromium and xvfb running, so chromium goes by its own profile dir
-pkill -f -- "--user-data-dir=$profile"
-kill $browser $server 2>/dev/null
+# killing xvfb-run leaves chromium and xvfb running, so chromium goes by its own profile dir and xvfb-run is left
+# to shut its x server down itself once chromium is gone
+# (xvfb-run's own command line holds chromium's arguments too, so it is skipped)
+for pid in (pgrep -f -- "--user-data-dir=$profile")
+    test $pid = $browser; or kill $pid
+end
+kill $server 2>/dev/null
+wait $browser
 # chromium takes a moment to let go of its profile
 sleep 2
 rm -rf $profile $web/$beat
