@@ -18,16 +18,25 @@
       <h2>1. the beat tracker</h2>
       <p id="model-status">getting ready</p>
       <progress id="model-progress" max="1" value="0"></progress>
+      <p id="gpu-help" class="note help" hidden></p>
       <p class="note">the neural network that finds beats is about 41 MB. it downloads once and stays cached in this browser.</p>
     </section>
 
     <section>
       <h2>2. your beat</h2>
+      <div id="library" hidden>
+        <div class="row">
+          <select id="saved" aria-label="saved beats"></select>
+          <button id="play-saved">play</button>
+          <button id="remove-saved">remove</button>
+        </div>
+        <p class="note">or add a new one:</p>
+      </div>
       <label id="drop" class="drop">
         <input id="file" type="file" accept="audio/*">
         <span id="drop-text">choose an audio file, or drop one here</span>
       </label>
-      <p class="note">nothing is uploaded anywhere, the file never leaves your computer.</p>
+      <p class="note">beats are kept in this browser with their analysis, so they start instantly next time. nothing is uploaded anywhere.</p>
     </section>
 
     <section id="analysis" hidden>

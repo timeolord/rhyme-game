@@ -7,6 +7,8 @@ const MODEL_URL = "beat_this_final0.safetensors";
 // the model's real size; when the server compresses it, content-length is the smaller compressed size instead
 const MODEL_BYTES = 40.8e6;
 const MODEL_CACHE = "rhyme-game-model-v1";
+// stamped by 04_web/build_site.fish from the analysis wasm and the model, so stored analyses redo themselves when either changes
+const ANALYSIS_VERSION = "5e0790662b2c";
 const SCHEMES_KEY = "rhyme-game-schemes";
 const ANALYSIS_RATE = 22050;
 
@@ -100,7 +102,7 @@ miniquad_add_plugin({
 
 const showError = (message) => {
   $("error").textContent = message;
-  $("error").hidden = false;
+  $("error").hidden = !message;
 };
 
 // the model comes from the browser cache when it has been downloaded before, otherwise it streams in with progress
@@ -136,6 +138,22 @@ const workerReady = new Promise((resolve, reject) => {
 });
 
 const mb = (n) => (n / 1e6).toFixed(1);
+const params = new URLSearchParams(location.search);
+
+// how to get webgpu going in the browser this is, since the usual reason for the cpu fallback is that it is switched off
+const gpuHelp = (reason) => {
+  const ua = navigator.userAgent;
+  const linux = /linux/i.test(ua) && !/android/i.test(ua);
+  const steps = /firefox/i.test(ua)
+    ? "in about:config set dom.webgpu.enabled to true, then restart firefox."
+    : /chrome|chromium|edg\//i.test(ua)
+      ? `open chrome://flags, enable #enable-unsafe-webgpu${linux ? " and #enable-vulkan" : ""}, then restart the browser.`
+      : /safari/i.test(ua)
+        ? "webgpu needs safari 26 or newer."
+        : "a recent chrome, edge, firefox or safari has it.";
+  const why = reason.includes("gpu turned off") ? "you asked for the cpu with ?cpu" : reason.includes("no adapters") ? "the browser did not offer a gpu to this page" : reason.replace(/^cpu: /, "");
+  return `${linux ? "on linux most browsers ship webgpu switched off. " : ""}to use your gpu: ${steps} (${why})`;
+};
 
 const setupModel = async () => {
   const weights = await fetchModel((got, total) => {
@@ -144,10 +162,13 @@ const setupModel = async () => {
   });
   $("model-status").textContent = "loading the model";
   $("model-progress").value = 1;
-  worker.postMessage({ type: "init", weights }, [weights]);
+  worker.postMessage({ type: "init", weights, allowGpu: !params.has("cpu") }, [weights]);
   const backend = await workerReady;
-  $("model-status").textContent = backend === "webgpu" ? "ready, running on your gpu (webgpu)" : "ready, running on your cpu (no webgpu in this browser, so analysis is slower)";
-  if (backend !== "webgpu") console.warn(`webgpu unavailable, using the cpu: ${backend}`);
+  const gpu = backend === "webgpu";
+  $("model-status").textContent = gpu ? "ready, running on your gpu (webgpu)" : "ready, running on your cpu, so analysis is slower";
+  $("gpu-help").textContent = gpu ? "" : gpuHelp(backend);
+  $("gpu-help").hidden = gpu;
+  if (!gpu) console.warn(`webgpu unavailable, using the cpu: ${backend}`);
   return backend;
 };
 
@@ -181,25 +202,76 @@ const analyzeInWorker = (audio) =>
     worker.postMessage({ type: "analyze", audio }, [audio.buffer]);
   });
 
+// the beat library: every beat added is kept in indexeddb with its analysis. "meta" holds the small part (name, date,
+// analysis) so listing is cheap, "audio" holds the original file bytes. both are keyed by the sha 256 of the file.
+const db = new Promise((resolve, reject) => {
+  const open = indexedDB.open("rhyme-game", 1);
+  open.onupgradeneeded = () => {
+    open.result.createObjectStore("meta", { keyPath: "id" });
+    open.result.createObjectStore("audio");
+  };
+  open.onsuccess = () => resolve(open.result);
+  open.onerror = () => reject(open.error);
+});
+
+const request = async (stores, mode, fn) => {
+  const tx = (await db).transaction(stores, mode);
+  const req = fn(...[stores].flat().map((s) => tx.objectStore(s)));
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve(req && req.result);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+};
+
+const library = {
+  list: () => request("meta", "readonly", (m) => m.getAll()),
+  meta: (id) => request("meta", "readonly", (m) => m.get(id)),
+  audio: (id) => request("audio", "readonly", (a) => a.get(id)),
+  save: (meta, bytes) => request(["meta", "audio"], "readwrite", (m, a) => (m.put(meta), bytes ? a.put(bytes, meta.id) : null)),
+  remove: (id) => request(["meta", "audio"], "readwrite", (m, a) => (m.delete(id), a.delete(id))),
+};
+
+const sha256 = async (bytes) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+const refreshLibrary = async () => {
+  const beats = (await library.list().catch(() => [])).sort((a, b) => b.added - a.added);
+  const select = $("saved");
+  select.replaceChildren(...beats.map((b) => Object.assign(document.createElement("option"), { value: b.id, textContent: `${b.name}  (${Math.floor(b.duration / 60)}:${String(Math.floor(b.duration % 60)).padStart(2, "0")})` })));
+  $("library").hidden = beats.length === 0;
+};
+
 let busy = false;
 
-const useBeat = async (file) => {
-  if (busy || !file) return;
+// decode the bytes, reuse the stored analysis when it was made by this exact analysis build, otherwise analyze and
+// store, then hand the grid to the game and start playing
+const playBytes = async (bytes, name) => {
+  if (busy) return;
   busy = true;
-  $("error").hidden = true;
+  showError("");
   $("analysis").hidden = false;
-  $("drop-text").textContent = file.name;
   try {
     // the audio context has to come from this click or drop, or the browser keeps it muted
     player.ctx = player.ctx || new AudioContext();
     player.ctx.resume();
     $("analysis-status").textContent = "decoding";
     $("analysis-progress").value = 0;
-    const buffer = await player.ctx.decodeAudioData(await file.arrayBuffer());
-    const audio = await analysisAudio(buffer);
-    $("analysis-status").textContent = "waiting for the beat tracker";
-    await modelReady;
-    const json = await analyzeInWorker(audio);
+    const id = await sha256(bytes);
+    const known = await library.meta(id).catch(() => null);
+    const buffer = await player.ctx.decodeAudioData(bytes.slice(0));
+    const fresh = known && known.version === ANALYSIS_VERSION;
+    const json = fresh
+      ? known.analysis
+      : await (async () => {
+          const audio = await analysisAudio(buffer);
+          $("analysis-status").textContent = "waiting for the beat tracker";
+          await modelReady;
+          return analyzeInWorker(audio);
+        })();
+    const meta = { id, name: known ? known.name : name, added: Date.now(), size: bytes.byteLength, duration: buffer.duration, version: ANALYSIS_VERSION, analysis: json };
+    await library.save(meta, known ? null : bytes).catch((e) => console.warn(`could not keep the beat: ${e}`));
+    if (!known && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    refreshLibrary();
     stopSource();
     player.buffer = buffer;
     channels.set(0, new TextEncoder().encode(json));
@@ -208,13 +280,30 @@ const useBeat = async (file) => {
     $("new-beat").hidden = false;
     $("glcanvas").focus();
   } catch (e) {
-    showError(`could not use that file: ${e.message}`);
+    showError(`could not use that beat: ${e.message}`);
   } finally {
     busy = false;
   }
 };
 
-$("file").addEventListener("change", (e) => useBeat(e.target.files[0]));
+const useFile = async (file) => {
+  if (!file) return;
+  $("drop-text").textContent = file.name;
+  playBytes(await file.arrayBuffer(), file.name.replace(/\.[^.]+$/, ""));
+};
+
+$("play-saved").addEventListener("click", async () => {
+  const id = $("saved").value;
+  const meta = id && (await library.meta(id));
+  const bytes = meta && (await library.audio(id));
+  bytes ? playBytes(bytes, meta.name) : showError("that beat is no longer stored");
+});
+$("remove-saved").addEventListener("click", async () => {
+  const id = $("saved").value;
+  if (id) await library.remove(id);
+  refreshLibrary();
+});
+$("file").addEventListener("change", (e) => useFile(e.target.files[0]));
 const drop = $("drop");
 drop.addEventListener("dragover", (e) => (e.preventDefault(), drop.classList.add("over")));
 drop.addEventListener("dragleave", () => drop.classList.remove("over"));
@@ -222,22 +311,24 @@ drop.addEventListener("drop", (e) => {
   e.preventDefault();
   e.stopPropagation();
   drop.classList.remove("over");
-  useBeat(e.dataTransfer.files[0]);
+  useFile(e.dataTransfer.files[0]);
 });
 $("new-beat").addEventListener("click", () => {
   pause();
   $("file").value = "";
+  $("drop-text").textContent = "choose an audio file, or drop one here";
   $("analysis").hidden = true;
   $("setup").hidden = false;
   $("new-beat").hidden = true;
 });
+refreshLibrary();
 
-// test hook: ?beat=<url> analyzes that file without clicking, for headless checks
-const testBeat = new URLSearchParams(location.search).get("beat");
+// test hook: ?beat=<url> uses that file without clicking, for headless checks
+const testBeat = params.get("beat");
 if (testBeat) {
   fetch(testBeat)
     .then((r) => r.blob())
-    .then((b) => useBeat(new File([b], testBeat.split("/").pop())));
+    .then((b) => useFile(new File([b], testBeat.split("/").pop())));
 }
 
 load("rhyme_game.wasm");

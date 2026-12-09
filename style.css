@@ -26,3 +26,9 @@ progress::-moz-progress-bar { background: var(--accent); }
 .credits { margin-top: 32px; }
 .credits a { color: var(--dim); }
 .credits a:hover { color: var(--accent); }
+.help { color: var(--accent); }
+.row { display: flex; gap: 8px; }
+select, .row button { background: var(--panel); color: var(--text); border: 1px solid var(--edge); font: inherit; padding: 6px 10px; }
+select { flex: 1; min-width: 0; }
+.row button { cursor: pointer; }
+select:hover, .row button:hover { border-color: var(--accent); }
