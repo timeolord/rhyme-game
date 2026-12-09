@@ -1,5 +1,5 @@
 // runs the built wasm analysis under deno (which has webgpu) on the song fixture and compares with analysis.json
-// usage from the workspace root: deno run --allow-read 04_web/check_wasm.js <weights> <song.safetensors> <analysis.json>
+// usage from the workspace root: deno run --allow-read 04_web/check_wasm.js <weights> <song.safetensors> <analysis.json> [cpu]
 import init, { init as load_model, analyze } from "./output/web/pkg/beat_model.js";
 
 // just enough safetensors to pull one f32 tensor out: an 8 byte header length, a json header, then raw data
@@ -11,10 +11,10 @@ const tensor = (bytes, name) => {
   return new Float32Array(bytes.slice(8 + len + a, 8 + len + b).buffer);
 };
 
-const [weightsPath, songPath, refPath] = Deno.args;
+const [weightsPath, songPath, refPath, mode] = Deno.args;
 await init({ module_or_path: await Deno.readFile(new URL("./output/web/pkg/beat_model_bg.wasm", import.meta.url)) });
 const t0 = performance.now();
-const backend = await load_model(await Deno.readFile(weightsPath));
+const backend = await load_model(await Deno.readFile(weightsPath), mode !== "cpu");
 console.log(`backend ${backend}, model loaded in ${((performance.now() - t0) / 1000).toFixed(2)}s`);
 const audio = tensor(await Deno.readFile(songPath), "audio");
 const t1 = performance.now();

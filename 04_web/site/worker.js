@@ -7,7 +7,7 @@ self.onmessage = async ({ data }) => {
   try {
     await ready;
     if (data.type === "init") {
-      const backend = await load_model(new Uint8Array(data.weights));
+      const backend = await load_model(new Uint8Array(data.weights), data.allowGpu !== false);
       self.postMessage({ type: "ready", backend });
     } else if (data.type === "analyze") {
       const json = await analyze(data.audio, (done, total) => self.postMessage({ type: "progress", done, total }));

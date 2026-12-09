@@ -18,12 +18,14 @@ thread_local! {
     static STATE: RefCell<Option<Rc<State>>> = const { RefCell::new(None) };
 }
 
-// webgpu when the browser offers it, burn's pure rust cpu backend otherwise; returns "webgpu", or "cpu: <why not webgpu>"
+// webgpu when the browser offers it (and allow_gpu is set), burn's pure rust cpu backend otherwise;
+// returns "webgpu", or "cpu: <why not webgpu>"
 #[wasm_bindgen]
-pub async fn init(weights: Vec<u8>) -> Result<String, JsError> {
-    let (device, backend) = match Device::wgpu_options().init_async().await {
+pub async fn init(weights: Vec<u8>, allow_gpu: bool) -> Result<String, JsError> {
+    let gpu = if allow_gpu { Device::wgpu_options().init_async().await.map_err(|e| format!("{e:?}")) } else { Err(String::from("gpu turned off")) };
+    let (device, backend) = match gpu {
         Ok(d) => (d, String::from("webgpu")),
-        Err(e) => (Device::flex(), format!("cpu: {e:?}")),
+        Err(why) => (Device::flex(), format!("cpu: {why}")),
     };
     let w = read_weights(&weights).map_err(|e| JsError::new(&e))?;
     let fb = w.get("logmel.fb").ok_or_else(|| JsError::new("weights have no logmel.fb"))?.1;
