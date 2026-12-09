@@ -27,7 +27,7 @@
           doCheck = false;
         };
 
-        python = pkgs.python3.withPackages (ps: [ beat-this ps.numpy ps.soundfile ps.cmudict ps.wordfreq ]);
+        python = pkgs.python3.withPackages (ps: [ beat-this ps.numpy ps.soundfile ps.cmudict ps.wordfreq ps.onnx ps.onnxruntime ps.onnxscript ]);
 
         # miniquad dlopens these at runtime
         runtime_libs = with pkgs; [ libGL libx11 libxi libxcursor libxrandr libxkbcommon alsa-lib ];

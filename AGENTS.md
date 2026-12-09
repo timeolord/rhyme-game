@@ -10,6 +10,7 @@ A quick and dirty freestyle game: drop in your own beat, get a beat grid from it
 | `01_analyze/` | beat tracking with Beat This, writes a grid per beat |
 | `02_corpus/` | rhyme groups from cmudict, filtered by word frequency |
 | `03_game/` | the rust game that plays a beat and shows words on the grid |
+| `04_web/` | the browser port for melkyway.ca/rhyme-game, analysis runs in the visitor's browser |
 | `_shared/` | factory: how words map onto bars |
 | `_tools/` | `links.py` checks every link and input path; `snap.fish <beat> <dir> <seconds>...` renders game frames to png on a headless x server |
 
@@ -22,6 +23,7 @@ A quick and dirty freestyle game: drop in your own beat, get a beat grid from it
 | a new beat landed in `beats/` | [01_analyze](01_analyze/CONTEXT.md) | its `check.md` |
 | no `02_corpus/output/rhymes.json` yet | [02_corpus](02_corpus/CONTEXT.md) | its `check.md` |
 | both checks pass | [03_game](03_game/CONTEXT.md) | playing it and hearing the grid line up |
+| working on the website version | [04_web](04_web/CONTEXT.md) | the step's check in its plan |
 | asked for status | `01_analyze/output/*/check.md`, `02_corpus/output/check.md` | report what exists |
 
 ## The one rule
