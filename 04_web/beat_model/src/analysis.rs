@@ -37,13 +37,23 @@ pub fn logmel(audio: &[f32], fb: &[f32]) -> Vec<f32> {
     let frames = n / HOP + 1;
     let bins = N_FFT / 2 + 1;
     let norm = (N_FFT as f32).sqrt();
+    // mel filters are triangles, so each band only needs the bins where its weights are nonzero
+    let bands: Vec<(usize, Vec<f32>)> = (0..MELS)
+        .map(|m| {
+            let nonzero: Vec<usize> = (0..bins).filter(|&b| fb[b * MELS + m] != 0.0).collect();
+            match (nonzero.first(), nonzero.last()) {
+                (Some(&lo), Some(&hi)) => (lo, (lo..=hi).map(|b| fb[b * MELS + m]).collect()),
+                _ => (0, Vec::new()),
+            }
+        })
+        .collect();
     (0..frames)
         .flat_map(|f| {
             let mut input: Vec<f32> = (0..N_FFT).map(|i| reflect((f * HOP + i) as isize - pad as isize) * window[i]).collect();
             let mut spectrum = fft.make_output_vec();
             fft.process(&mut input, &mut spectrum).expect("fft sizes match the plan");
             let mag: Vec<f32> = spectrum.iter().map(|c| c.norm() / norm).collect();
-            (0..MELS).map(move |m| (1000.0 * (0..bins).map(|b| mag[b] * fb[b * MELS + m]).sum::<f32>()).ln_1p())
+            bands.iter().map(move |(lo, w)| (1000.0 * w.iter().zip(&mag[*lo..]).map(|(a, b)| a * b).sum::<f32>()).ln_1p()).collect::<Vec<_>>()
         })
         .collect()
 }
@@ -60,11 +70,13 @@ fn chunk_starts(frames: usize) -> Vec<isize> {
 
 // runs the model over the whole spectrogram in chunks and stitches the logits back together; earlier chunks win
 // where they overlap, like overlap_mode="keep_first"
-pub async fn frame_logits(model: &BeatThis, spect: &[f32], device: &Device) -> Result<(Vec<f32>, Vec<f32>), String> {
+// on_chunk hears (chunks done, chunks total) after each chunk, for a progress bar
+pub async fn frame_logits(model: &BeatThis, spect: &[f32], device: &Device, on_chunk: &dyn Fn(usize, usize)) -> Result<(Vec<f32>, Vec<f32>), String> {
     let frames = spect.len() / MELS;
     let mut beat = vec![-1000.0f32; frames];
     let mut down = vec![-1000.0f32; frames];
-    for &start in chunk_starts(frames).iter().rev() {
+    let starts = chunk_starts(frames);
+    for (done, &start) in starts.iter().rev().enumerate() {
         let (lo, hi) = (start.max(0) as usize, ((start + CHUNK as isize) as usize).min(frames));
         let left = (-start).max(0) as usize;
         let right = (start + CHUNK as isize - frames as isize).clamp(0, BORDER as isize) as usize;
@@ -81,6 +93,7 @@ pub async fn frame_logits(model: &BeatThis, spect: &[f32], device: &Device) -> R
                 down[at as usize] = d[i];
             }
         });
+        on_chunk(done + 1, starts.len());
     }
     Ok((beat, down))
 }
@@ -211,9 +224,9 @@ pub fn find_start(audio: &[f32], downbeats: &[f64]) -> f64 {
 }
 
 // everything from 22050 hz mono samples to the game's grid
-pub async fn analyze(model: &BeatThis, fb: &[f32], audio: &[f32], device: &Device) -> Result<Analysis, String> {
+pub async fn analyze(model: &BeatThis, fb: &[f32], audio: &[f32], device: &Device, on_chunk: &dyn Fn(usize, usize)) -> Result<Analysis, String> {
     let spect = logmel(audio, fb);
-    let (beat, down) = frame_logits(model, &spect, device).await?;
+    let (beat, down) = frame_logits(model, &spect, device, on_chunk).await?;
     let (raw_b, raw_d) = raw_beats(&beat, &down);
     let beats = if raw_b.len() > 2 { normalize_beats(&raw_b) } else { raw_b };
     let downbeats = rebuild_downbeats(&beats, &raw_d);

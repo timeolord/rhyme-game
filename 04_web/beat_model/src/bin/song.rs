@@ -18,7 +18,7 @@ fn main() -> Result<(), String> {
     let model = load(&w, &device)?;
 
     let t0 = Instant::now();
-    let a = pollster::block_on(analyze(&model, &fb, &audio, &device))?;
+    let a = pollster::block_on(analyze(&model, &fb, &audio, &device, &|_, _| {}))?;
     println!("analyzed {:.0}s of audio in {:.2?}", a.duration, t0.elapsed());
 
     let list = |k: &str| reference[k].as_array().map(|v| v.iter().filter_map(|x| x.as_f64()).collect::<Vec<_>>()).unwrap_or_default();

@@ -33,7 +33,7 @@
         runtime_libs = with pkgs; [ libGL libx11 libxi libxcursor libxrandr libxkbcommon alsa-lib vulkan-loader ];
       in {
         devShells.default = pkgs.mkShell {
-          packages = with pkgs; [ python ffmpeg cargo rustc rustfmt clippy rust-analyzer pkg-config alsa-lib dbus xvfb-run ];
+          packages = with pkgs; [ python ffmpeg cargo rustc rustfmt clippy rust-analyzer pkg-config alsa-lib dbus xvfb-run wasm-bindgen-cli binaryen deno lld ];
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtime_libs;
         };
       });

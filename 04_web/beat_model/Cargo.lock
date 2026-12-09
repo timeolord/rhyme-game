@@ -426,11 +426,14 @@ version = "0.1.0"
 dependencies = [
  "burn",
  "half",
+ "js-sys",
  "pollster",
  "realfft",
  "safetensors 0.8.0",
  "serde",
  "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]

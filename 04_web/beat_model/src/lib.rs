@@ -1,5 +1,7 @@
 // beat this (the beat and downbeat tracker) rebuilt on burn, so the same code runs on wgpu natively and in the browser.
 pub mod analysis;
+#[cfg(target_arch = "wasm32")]
+pub mod web;
 
 // weights come from 04_web/export_weights.py: half precision safetensors with every batch norm folded to a scale and shift
 use burn::prelude::*;
