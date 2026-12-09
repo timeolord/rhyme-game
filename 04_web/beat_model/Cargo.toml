@@ -7,7 +7,7 @@ edition = "2024"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-burn = { version = "0.22.1", default-features = false, features = ["std", "wgpu", "webgpu", "flex"] }
+burn = { version = "0.22.1", default-features = false, features = ["std", "wgpu", "webgpu", "flex", "simd"] }
 safetensors = "0.8.0"
 half = "2"
 realfft = "3"
