@@ -338,4 +338,8 @@ if (testBeat) {
     .then((b) => useFile(new File([b], testBeat.split("/").pop())));
 }
 
+// typing a scheme name in the editor goes to the canvas; without this, firefox treats the letters as a search of
+// the page. gl.js has already read the character through its own handler by the time this runs
+$("glcanvas").addEventListener("keypress", (e) => e.preventDefault());
+
 load("rhyme_game.wasm");

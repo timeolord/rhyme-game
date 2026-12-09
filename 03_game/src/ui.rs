@@ -155,8 +155,7 @@ pub fn draw_frame(g: &Grid, plan: &Plan, scheme: &Scheme, pos: f64, status: &str
     }
 
     let name = if scheme.name.is_empty() { "unnamed" } else { &scheme.name };
-    centered(&format!("{:.1} bpm   {}   {}", local_bpm(g, pos), name, status), h - 50.0, 22.0, GRAY);
-    help_line("space pause  t tap  left/right the 1  up/down start  [ ] half/double  s scheme  e edit  n words  r restart  g grid");
+    centered(&format!("{:.1} bpm   {}   {}", local_bpm(g, pos), name, status), h - 64.0, 22.0, GRAY);
 }
 
 // the seek bar spans the window minus room for the time labels on each side
@@ -167,7 +166,7 @@ pub struct SeekBar {
 }
 
 pub fn seek_bar() -> SeekBar {
-    SeekBar { x: 80.0, y: screen_height() - 90.0, w: screen_width() - 160.0 }
+    SeekBar { x: 80.0, y: screen_height() - 98.0, w: screen_width() - 160.0 }
 }
 
 pub fn on_seek_bar(b: &SeekBar, (mx, my): (f32, f32)) -> bool {
@@ -197,6 +196,110 @@ fn draw_button(r: Rect, label: &str, mouse: Vec2, active: bool) {
     draw_rectangle(r.x, r.y, r.w, r.h, if r.contains(mouse) || active { HOVER } else { PANEL });
     draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, if active { ORANGE } else { EDGE });
     fitted(label, r.x + r.w / 2.0, r.y + r.h / 2.0, 20.0, r.w - 8.0, WHITE);
+}
+
+// the controls along the bottom, a button for everything that used to be a hotkey (keys clash with browser
+// shortcuts, like firefox searching the page as you type)
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Control {
+    PlayPause,
+    Restart,
+    Tap,
+    OneEarlier,
+    OneLater,
+    StartEarlier,
+    StartLater,
+    Half,
+    Double,
+    NewWords,
+    AutoGrid,
+}
+
+const CONTROLS: [Control; 11] = [
+    Control::PlayPause,
+    Control::Restart,
+    Control::Tap,
+    Control::OneEarlier,
+    Control::OneLater,
+    Control::StartEarlier,
+    Control::StartLater,
+    Control::Half,
+    Control::Double,
+    Control::NewWords,
+    Control::AutoGrid,
+];
+
+// a wider gap before these, to group playback, tapping, the 1, the start, the speed, and the words
+const GROUP_STARTS: [Control; 5] = [Control::Tap, Control::OneEarlier, Control::StartEarlier, Control::Half, Control::NewWords];
+
+fn control_label(c: Control, playing: bool) -> &'static str {
+    match c {
+        Control::PlayPause if playing => "pause",
+        Control::PlayPause => "play",
+        Control::Restart => "restart",
+        Control::Tap => "tap",
+        Control::OneEarlier => "< 1",
+        Control::OneLater => "1 >",
+        Control::StartEarlier => "< start",
+        Control::StartLater => "start >",
+        Control::Half => "half",
+        Control::Double => "double",
+        Control::NewWords => "new words",
+        Control::AutoGrid => "auto grid",
+    }
+}
+
+// what a button does, shown in the status line while the mouse is over it
+pub fn control_hint(c: Control) -> &'static str {
+    match c {
+        Control::PlayPause => "play or pause the beat",
+        Control::Restart => "back to the start of the beat",
+        Control::Tap => "click in time with the beat, first click on the 1, 4 clicks or more set the tempo by hand",
+        Control::OneEarlier => "move the 1 a beat earlier",
+        Control::OneLater => "move the 1 a beat later",
+        Control::StartEarlier => "start the words a bar earlier",
+        Control::StartLater => "start the words a bar later",
+        Control::Half => "half time, every two bars become one",
+        Control::Double => "double time, every bar becomes two",
+        Control::NewWords => "a fresh set of rhyme words",
+        Control::AutoGrid => "drop taps and nudges, back to the analyzed grid",
+    }
+}
+
+// one row along the bottom, each button as wide as its label (play and pause share the wider one so nothing jumps),
+// scaled down as a whole when the window is too narrow
+fn control_rects() -> (Vec<(Control, Rect)>, f32) {
+    let (pad, gap, group_gap, h) = (14.0, 6.0, 18.0, 30.0);
+    let width = |c: Control| measure_text(control_label(c, c == Control::PlayPause), None, 18, 1.0).width + 2.0 * pad;
+    let space = |c: Control| if GROUP_STARTS.contains(&c) { group_gap } else { gap };
+    let total: f32 = CONTROLS.iter().map(|&c| width(c)).sum::<f32>() + CONTROLS[1..].iter().map(|&c| space(c)).sum::<f32>();
+    let scale = ((screen_width() - 24.0) / total).min(1.0);
+    let x0 = (screen_width() - total * scale) / 2.0;
+    let y = screen_height() - 46.0;
+    let rects = CONTROLS
+        .iter()
+        .scan(x0, |x, &c| {
+            let left = *x + if c == CONTROLS[0] { 0.0 } else { space(c) * scale };
+            *x = left + width(c) * scale;
+            Some((c, Rect::new(left, y, width(c) * scale, h)))
+        })
+        .collect();
+    (rects, scale)
+}
+
+pub fn control_at(mouse: Vec2) -> Option<Control> {
+    control_rects().0.into_iter().find(|(_, r)| r.contains(mouse)).map(|(c, _)| c)
+}
+
+// tapping lights the tap button while a run of taps is going
+pub fn draw_controls(playing: bool, tapping: bool, mouse: Vec2) {
+    let (rects, scale) = control_rects();
+    rects.into_iter().for_each(|(c, r)| {
+        let active = c == Control::Tap && tapping;
+        draw_rectangle(r.x, r.y, r.w, r.h, if r.contains(mouse) || active { HOVER } else { PANEL });
+        draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.0, if active { ORANGE } else { EDGE });
+        fitted(control_label(c, playing), r.x + r.w / 2.0, r.y + r.h / 2.0, 18.0 * scale.max(0.7), r.w - 4.0, WHITE);
+    });
 }
 
 // the scheme dropdown in the top right, and the edit button beside it
@@ -419,7 +522,7 @@ pub fn draw_editor(ed: &Editor, templates: &[Scheme], mouse: Vec2) {
 
     ["play", "save", "close"].iter().enumerate().for_each(|(i, l)| draw_button(action_rect(i), l, mouse, false));
     fitted(&ed.note, screen_width() / 2.0, 525.0, 20.0, screen_width() - 40.0, ORANGE);
-    help_line("pick a split and a letter, click cells to paint, click again or right click to clear   play uses it now, save keeps it   esc closes");
+    help_line("pick a split and a letter, click cells to paint, click again or right click to clear   play uses it now, save keeps it");
     draw_dropdown(templates, ed.template, ed.menu_open, mouse);
 }
 

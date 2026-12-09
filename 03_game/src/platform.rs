@@ -65,8 +65,6 @@ mod native {
     }
 
     pub fn store_choice(_name: &str) {}
-
-    pub const CAN_QUIT: bool = true;
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -144,6 +142,4 @@ mod web {
     pub fn store_choice(name: &str) {
         unsafe { rg_store_choice(name.as_ptr(), name.len()) }
     }
-
-    pub const CAN_QUIT: bool = false;
 }

@@ -68,6 +68,7 @@ async fn snapshots(args: &[String], analysis: &Analysis, groups: &[Group], schem
         for t in &times {
             draw_frame(&grid, &plan_for(&groups, 1, &schemes[0], &grid), &schemes[0], *t, "snapshot");
             draw_seek_bar(&seek_bar(), &grid, *t, analysis.duration, false);
+            draw_controls(true, false, away);
             draw_button_bar(&schemes, 0, false, away);
             get_screen_data().export_png(&format!("{out}/{t:.2}.png"));
             next_frame().await;
@@ -167,7 +168,6 @@ async fn main() {
             let left = is_mouse_button_pressed(MouseButton::Left);
             let right = is_mouse_button_pressed(MouseButton::Right);
             let (ed, action) = if left || right { editor_click(&ed, &schemes, mouse.into(), right) } else { (ed, EditorAction::Nothing) };
-            let action = if is_key_pressed(KeyCode::Escape) { EditorAction::Close } else { action };
             match action {
                 EditorAction::Nothing => editor = Some(ed),
                 EditorAction::Close => {}
@@ -199,8 +199,8 @@ async fn main() {
             continue;
         }
 
-        if is_key_pressed(KeyCode::E) || is_mouse_button_pressed(MouseButton::Left) && edit_button().contains(mouse.into()) {
-            // drop the e that opened it so it doesn't land in the name
+        if is_mouse_button_pressed(MouseButton::Left) && edit_button().contains(mouse.into()) {
+            // drop anything typed before, so it doesn't land in the name
             std::iter::from_fn(get_char_pressed).for_each(drop);
             editor = Some(new_editor(&schemes, scheme));
             menu_open = false;
@@ -221,45 +221,50 @@ async fn main() {
             s.drag = None;
         }
         let pos = s.drag.unwrap_or(s.song_time);
-        if CAN_QUIT && is_key_pressed(KeyCode::Escape) { break }
-        if is_key_pressed(KeyCode::Space) {
-            if s.player.playing() { s.player.pause() } else { s.player.resume() }
-        }
-        if is_key_pressed(KeyCode::T) {
-            if s.taps.last().is_some_and(|&l| (pos - l).abs() > TAP_TIMEOUT) { s.taps.clear() }
-            if s.taps.is_empty() {
-                s.tap_base = s.grid.clone();
-                s.anchors_base = s.anchors.clone();
+        // the button row; an open dropdown keeps the click for itself
+        let pressed = (is_mouse_button_pressed(MouseButton::Left) && !menu_click).then(|| control_at(mouse.into())).flatten();
+        match pressed {
+            Some(Control::PlayPause) => {
+                if s.player.playing() { s.player.pause() } else { s.player.resume() }
             }
-            s.taps.push(pos);
-            if s.taps.len() >= 4 {
-                let until = s.anchors_base.iter().copied().filter(|&a| a > s.taps[0] + 0.1).fold(s.duration, f64::min);
-                s.grid = apply_taps(&s.tap_base, &s.taps, until);
-                s.anchors = [s.anchors_base.clone(), vec![fit_taps(&s.taps).0]].concat();
-                status = format!("tapped {}-{} ({} taps)", clock(s.taps[0]), clock(until), s.taps.len());
-            } else {
-                status = format!("tapping {}/4", s.taps.len());
+            Some(Control::Restart) => {
+                s.player.seek(0.0);
+                s.player.resume();
+                s.taps.clear();
             }
+            Some(Control::Tap) => {
+                if s.taps.last().is_some_and(|&l| (pos - l).abs() > TAP_TIMEOUT) { s.taps.clear() }
+                if s.taps.is_empty() {
+                    s.tap_base = s.grid.clone();
+                    s.anchors_base = s.anchors.clone();
+                }
+                s.taps.push(pos);
+                if s.taps.len() >= 4 {
+                    let until = s.anchors_base.iter().copied().filter(|&a| a > s.taps[0] + 0.1).fold(s.duration, f64::min);
+                    s.grid = apply_taps(&s.tap_base, &s.taps, until);
+                    s.anchors = [s.anchors_base.clone(), vec![fit_taps(&s.taps).0]].concat();
+                    status = format!("tapped {}-{} ({} taps)", clock(s.taps[0]), clock(until), s.taps.len());
+                } else {
+                    status = format!("tapping {}/4", s.taps.len());
+                }
+            }
+            Some(Control::OneEarlier) => s.grid = shift_phase(&s.grid, -1),
+            Some(Control::OneLater) => s.grid = shift_phase(&s.grid, 1),
+            Some(Control::StartEarlier) => s.grid = shift_start(&s.grid, -1),
+            Some(Control::StartLater) => s.grid = shift_start(&s.grid, 1),
+            Some(Control::Half) => s.grid = half_time(&s.grid),
+            Some(Control::Double) => s.grid = double_time(&s.grid),
+            Some(Control::NewWords) => seed = mix(seed),
+            Some(Control::AutoGrid) => {
+                s.grid = s.auto.clone();
+                s.taps.clear();
+                s.anchors.clear();
+                status = String::from("auto grid");
+            }
+            None => {}
         }
-        if is_key_pressed(KeyCode::Right) { s.grid = shift_phase(&s.grid, 1) }
-        if is_key_pressed(KeyCode::Left) { s.grid = shift_phase(&s.grid, -1) }
-        if is_key_pressed(KeyCode::LeftBracket) { s.grid = half_time(&s.grid) }
-        if is_key_pressed(KeyCode::RightBracket) { s.grid = double_time(&s.grid) }
-        if is_key_pressed(KeyCode::Up) { s.grid = shift_start(&s.grid, 1) }
-        if is_key_pressed(KeyCode::Down) { s.grid = shift_start(&s.grid, -1) }
-        if is_key_pressed(KeyCode::N) { seed = mix(seed) }
-        if is_key_pressed(KeyCode::S) { scheme = (scheme + 1) % schemes.len() }
-        if is_key_pressed(KeyCode::R) {
-            s.player.seek(0.0);
-            s.player.resume();
-            s.taps.clear();
-        }
-        if is_key_pressed(KeyCode::G) {
-            s.grid = s.auto.clone();
-            s.taps.clear();
-            s.anchors.clear();
-            status = String::from("auto grid");
-        }
+        // a run of taps ends once the beat has moved on past the timeout
+        let tapping = s.taps.last().is_some_and(|&l| (pos - l).abs() <= TAP_TIMEOUT);
         // remember the scheme whenever the pick changes, by name so it survives the list changing
         if schemes[scheme].name != chosen {
             chosen = schemes[scheme].name.clone();
@@ -271,8 +276,11 @@ async fn main() {
             plan = plan_for(&groups, seed, &schemes[scheme], &s.grid);
             plan_key = Some(key);
         }
-        draw_frame(&s.grid, &plan, &schemes[scheme], pos, &status);
+        // hovering a button explains it in the status line
+        let hint = (!menu_open).then(|| control_at(mouse.into())).flatten().map(control_hint);
+        draw_frame(&s.grid, &plan, &schemes[scheme], pos, hint.unwrap_or(&status));
         draw_seek_bar(&bar, &s.grid, pos, s.duration, s.drag.is_some());
+        draw_controls(s.player.playing(), tapping, mouse.into());
         draw_button_bar(&schemes, scheme, menu_open, mouse.into());
         next_frame().await
     }
