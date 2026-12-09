@@ -12,7 +12,7 @@ A quick and dirty freestyle game: drop in your own beat, get a beat grid from it
 | `03_game/` | the rust game, desktop and browser: beat menu, playback, words on the grid |
 | `04_web/` | the page that hosts the game at melkyway.ca/rhyme-game, only what the browser forces to differ |
 | `_shared/` | factory: how words map onto bars |
-| `_tools/` | `links.py` checks every link and input path; `snap.fish <beat> <dir> <seconds>...` renders game frames to png on a headless x server |
+| `_tools/` | `links.py` checks every link and input path; `snap.fish <beat> <dir> <seconds>...` renders game frames to png on a headless x server; `hooks/pre-push` deploys the site whenever main is pushed |
 
 `./play.fish [beat name] [--cpu]` does the whole thing: exports the tracker's weights and builds the corpus if missing, then starts the game, which analyzes beats from `beats/` itself. Run single stages from the root inside the flake dev shell (`direnv allow` or `nix develop`).
 

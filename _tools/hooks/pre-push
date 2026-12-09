@@ -1,0 +1,22 @@
+#!/usr/bin/env -S fish --no-config
+# deploys the site whenever main is pushed, so melkyway.ca/rhyme-game always matches main. a failed site build stops
+# the push; git push --no-verify skips this. the flake's dev shell points git here (core.hooksPath)
+# git passes one line per ref being pushed: local ref, local sha, remote ref, remote sha
+set root (git rev-parse --show-toplevel)
+set main_sha
+while read -l local_ref local_sha remote_ref remote_sha
+    if test "$remote_ref" = refs/heads/main; and string match -qv -r '^0+$' -- $local_sha
+        set main_sha $local_sha
+    end
+end
+# the deploy's own push of gh-pages, deleting main, or anything else: nothing to do
+test -n "$main_sha"; or exit 0
+# the site is built from the working tree, so it has to be exactly what is being pushed
+if test (git -C $root rev-parse HEAD) != $main_sha; or not git -C $root diff --quiet HEAD
+    echo "pre-push: not deploying, the checkout isn't the main being pushed (commit or stash, or push with --no-verify)"
+    exit 1
+end
+$root/04_web/deploy.fish --push; or begin
+    echo "pre-push: the site didn't build or push, so main wasn't pushed either"
+    exit 1
+end

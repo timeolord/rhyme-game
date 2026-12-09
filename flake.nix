@@ -42,6 +42,8 @@
           packages = with pkgs; [ python ffmpeg cargo rustc rustfmt clippy rust-analyzer pkg-config alsa-lib dbus xvfb-run wasm-bindgen-cli binaryen deno lld ];
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtime_libs;
           MOBY_HYPHENATOR = moby-hyphenator;
+          # pushing main deploys the site, see _tools/hooks/pre-push
+          shellHook = "git config core.hooksPath _tools/hooks";
         };
       });
 }

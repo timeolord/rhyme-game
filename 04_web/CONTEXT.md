@@ -9,7 +9,7 @@ The browser build and the desktop build are one codebase. The game (`../03_game`
 2. Analysis on wgpu, done: now `../01_analyze/beat_model`, see its CONTEXT.md.
 3. Game and page, done: `../03_game` builds for `wasm32-unknown-unknown` with macroquad's `gl.js` loader. `src/platform.rs` in the game is the whole contract with the page (`rg_*` imports): audio position, pause, resume, seek and volume; open, add, add a dropped file and remove a beat; read and write a small setting; and an event queue back to the game (library, status, ready, failed as json lines).
 4. Unified with the desktop, done 2026-12-09: the page's setup screen is gone, the game draws the beat menu, the model download progress and the gpu help on both builds; the worker decodes with the shared rust decoder instead of `decodeAudioData`, and the page plays the samples it gets back.
-5. Publish: `04_web/deploy.fish` builds the site and commits it to the `gh-pages` branch through a temporary worktree, `--push` sends it to GitHub. Pages has to be pointed at `gh-pages` once in the repo settings.
+5. Publish: pushing `main` publishes the site by itself, through `_tools/hooks/pre-push` (the flake's dev shell sets `core.hooksPath` to `_tools/hooks`). The hook stops the push when the site doesn't build, or when the checkout isn't exactly the main being pushed; `git push --no-verify` skips it. By hand, `04_web/deploy.fish` builds the site and commits it to the `gh-pages` branch through a temporary worktree, `--push` sends it to GitHub. Pages has to be pointed at `gh-pages` once in the repo settings.
 
 ## Inputs
 - Working (this run): a beat file for checking, any of `../beats/`
