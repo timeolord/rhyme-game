@@ -27,10 +27,10 @@
           doCheck = false;
         };
 
-        python = pkgs.python3.withPackages (ps: [ beat-this ps.numpy ps.soundfile ps.cmudict ps.wordfreq ps.onnx ps.onnxruntime ps.onnxscript ]);
+        python = pkgs.python3.withPackages (ps: [ beat-this ps.numpy ps.soundfile ps.cmudict ps.wordfreq ps.onnx ps.onnxruntime ps.onnxscript ps.safetensors ]);
 
         # miniquad dlopens these at runtime
-        runtime_libs = with pkgs; [ libGL libx11 libxi libxcursor libxrandr libxkbcommon alsa-lib ];
+        runtime_libs = with pkgs; [ libGL libx11 libxi libxcursor libxrandr libxkbcommon alsa-lib vulkan-loader ];
       in {
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [ python ffmpeg cargo rustc rustfmt clippy rust-analyzer pkg-config alsa-lib dbus xvfb-run ];
