@@ -79,6 +79,7 @@ pub fn analysis_input(d: &Decoded) -> Result<Vec<f32>, String> {
     let mut resampler = Fft::<f32>::new(d.rate as usize, SAMPLE_RATE, 1024, 1, FixedSync::Both).map_err(|e| e.to_string())?;
     let input = InterleavedOwned::new_from(signal, 1, len).map_err(|e| e.to_string())?;
     let mut out = resampler.process_all(&input, len, None).map_err(|e| e.to_string())?.take_data();
-    out.truncate((len * SAMPLE_RATE).div_ceil(d.rate as usize));
+    // in u64, since len * 22050 overflows a wasm32 usize for anything over about 4 seconds at 44.1 khz
+    out.truncate((len as u64 * SAMPLE_RATE as u64).div_ceil(d.rate as u64) as usize);
     Ok(out)
 }
