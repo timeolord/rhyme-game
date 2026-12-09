@@ -11,3 +11,10 @@
 ...A/...B/...B/...A enclosed
 ..../...A/..../...A even bars rhyme
 ....A....A../....A....A../....B....B../....B....B.. triplet couplets
+A.../A.../B.../B... on the one
+...A/..A./.A../A... staircase
+...A/A..B/B..C/C... chain
+.A.A/.A.A/.B.B/.B.B backbeat
+..../..../..../...A punchline
+...A...A...A...A/...A...A...A...A/...B...B...B...B/...B...B...B...B double time
+...A/...A/...B/...B/...A/...A/...C/...C eight bar return
