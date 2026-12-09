@@ -229,7 +229,7 @@ pub fn display_division(scheme: &Scheme) -> usize {
     scheme.division.max(2)
 }
 
-// one syllable on the song's slot timeline
+// one syllable on the song's timeline
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Syllable<'a> {
     pub text: &'a str,
@@ -239,54 +239,88 @@ pub struct Syllable<'a> {
     pub word: usize,
 }
 
-// every syllable of the song, one cell per slot at the display division. row 0 is the bar before the words start, so
-// the first word's lead in syllables can reach back into it; row 1 is the first word bar
+// the song's timeline is in ticks fine enough for every split: 12 a beat holds 8ths, triplets and 16ths alike
+pub const TICKS_PER_BEAT: usize = 12;
+const TICKS_PER_BAR: usize = TICKS_PER_BEAT * BEATS_PER_BAR;
+
+// every syllable of the song, one cell per tick. row 0 is the bar before the words start, so the first word's lead in
+// syllables can reach back into it; row 1 is the first word bar. each row keeps the display division of its block, and
+// which block it came from
 pub struct Plan<'a> {
-    pub division: usize,
+    pub divisions: Vec<usize>,
+    pub blocks: Vec<usize>,
     pub cells: Vec<Option<Syllable<'a>>>,
     pub words: Vec<&'a str>,
 }
 
 impl<'a> Plan<'a> {
     pub fn empty() -> Self {
-        Plan { division: 2, cells: Vec::new(), words: Vec::new() }
+        Plan { divisions: Vec::new(), blocks: Vec::new(), cells: Vec::new(), words: Vec::new() }
     }
 
-    // bar counted from where words start (the bar before is -1) and a slot in it
+    fn row(&self, bar: isize) -> usize {
+        ((bar + 1).max(0) as usize).min(self.divisions.len().saturating_sub(1))
+    }
+
+    // the split a bar is shown in; intro bars take the first block's, bars past the end the last one's
+    pub fn division_of(&self, bar: isize) -> usize {
+        self.divisions.get(self.row(bar)).copied().unwrap_or(2)
+    }
+
+    // which of the blocks handed to plan_words a bar belongs to
+    pub fn block_of(&self, bar: isize) -> usize {
+        self.blocks.get(self.row(bar)).copied().unwrap_or(0)
+    }
+
+    // bar counted from where words start (the bar before is -1) and a slot in it at that bar's division
     pub fn at(&self, bar: isize, slot: usize) -> Option<Syllable<'a>> {
-        let slots = BEATS_PER_BAR * self.division;
-        usize::try_from((bar + 1) * slots as isize + slot as isize).ok().filter(|_| slot < slots).and_then(|i| self.cells.get(i).copied().flatten())
+        let div = self.division_of(bar);
+        let tick = (bar + 1) * TICKS_PER_BAR as isize + (slot * TICKS_PER_BEAT / div) as isize;
+        usize::try_from(tick).ok().filter(|_| slot < BEATS_PER_BAR * div).and_then(|i| self.cells.get(i).copied().flatten())
     }
 }
 
+// which block each bar is in, which of the given schemes that block plays (they repeat when there are fewer schemes
+// than blocks), and the bar's row in that scheme
+pub fn block_layout(schemes: &[&Scheme], bars: usize) -> Vec<(usize, usize, usize)> {
+    (0..).map(|b| (b, b % schemes.len().max(1))).flat_map(|(b, s)| (0..schemes.get(s).map_or(1, |x| x.bars.len().max(1))).map(move |row| (b, s, row))).take(bars).collect()
+}
+
 // lays out every word of the song up front, syllable by syllable, so no word shows up twice and each word's stressed
-// syllable sits on its scheme mark. block by block, each letter gets a rhyme group whose stressed vowel no earlier letter
-// in the block took (so a and b never rhyme by accident) and that still has enough unused words. then, mark by mark in
-// time order, a word is taken whose syllables before the stress fit between the previous word and the mark; the syllables
-// after the stress follow it, stopping short of the next mark, and no slot ever holds two syllables
-pub fn plan_words<'a>(words: &'a [Word], pools: &Pools, seed: u64, scheme: &Scheme, bars: usize) -> Plan<'a> {
-    let division = display_division(scheme);
-    let slots = BEATS_PER_BAR * division;
-    let pattern = remap(&scheme.bars, scheme.division, division);
-    let len = pattern.len();
-    let cells: Vec<(usize, usize, u8)> = pattern.iter().enumerate().flat_map(|(b, bar)| bar.iter().enumerate().filter_map(move |(s, c)| c.map(|l| (b, s, l)))).collect();
-    let mut letters: Vec<u8> = cells.iter().map(|c| c.2).collect();
-    letters.sort();
-    letters.dedup();
-    let need = |l: u8| cells.iter().filter(|c| c.2 == l).count();
-    // marks on the song's timeline, as slot indexes counted from the start of the bar before the words
-    let marks: Vec<(usize, usize, u8)> = (0..bars)
-        .flat_map(|bar| cells.iter().filter(move |c| c.0 == bar % len).map(move |c| (bar / len, (bar + 1) * slots + c.1, c.2)))
+// syllable sits on its scheme mark. the song is a run of blocks, each one of the given schemes in turn. block by block,
+// each letter gets a group whose sound no other letter of its kind in the block took (so a and b never rhyme by
+// accident, and 1 and 2 never start alike) and that still has enough unused words. then, mark by mark in time order, a
+// word is taken whose syllables before the stress fit between the previous word and the mark; the syllables after the
+// stress follow it, stopping short of the next mark, and no slot ever holds two syllables. a syllable steps by its own
+// block's slot, and one that would land off the slots of a bar with another split is left off
+pub fn plan_words<'a>(words: &'a [Word], pools: &Pools, seed: u64, schemes: &[&Scheme], bars: usize) -> Plan<'a> {
+    let layout = block_layout(schemes, bars);
+    let patterns: Vec<Vec<Bar>> = schemes.iter().map(|s| remap(&s.bars, s.division, display_division(s))).collect();
+    let step_of = |s: usize| TICKS_PER_BEAT / display_division(schemes[s]);
+    let first_scheme = layout.first().map_or(0, |l| l.1);
+    let divisions: Vec<usize> = std::iter::once(first_scheme).chain(layout.iter().map(|l| l.1)).map(|s| display_division(schemes[s])).collect();
+    // marks on the song's timeline: block, scheme, tick counted from the start of the bar before the words, letter
+    let marks: Vec<(usize, usize, usize, u8)> = layout
+        .iter()
+        .enumerate()
+        .flat_map(|(bar, &(block, s, row))| patterns[s][row].iter().enumerate().filter_map(move |(k, c)| c.map(|l| (block, s, (bar + 1) * TICKS_PER_BAR + k * step_of(s), l))))
         .collect();
 
-    let mut plan = Plan { division, cells: vec![None; (bars + 1) * slots], words: Vec::new() };
+    let mut plan = Plan { blocks: std::iter::once(first_scheme).chain(layout.iter().map(|l| l.1)).collect(), divisions, cells: vec![None; (bars + 1) * TICKS_PER_BAR], words: Vec::new() };
+    let on_grid = |plan: &Plan, t: usize| t % TICKS_PER_BAR % (TICKS_PER_BEAT / plan.divisions[t / TICKS_PER_BAR]) == 0;
     let mut used = std::collections::HashSet::<usize>::new();
+    let mut letters: Vec<u8> = Vec::new();
     let mut picks: Vec<&Group> = Vec::new();
     let mut picked_block = usize::MAX;
-    // the first slot a new word may use, right after the last syllable placed
+    // the first tick a new word may use, right after the last syllable placed
     let mut free_from = 0usize;
-    for (i, &(block, at, letter)) in marks.iter().enumerate() {
+    for (i, &(block, s, at, letter)) in marks.iter().enumerate() {
         if block != picked_block {
+            let cells: Vec<u8> = patterns[s].iter().flatten().flatten().copied().collect();
+            letters = cells.clone();
+            letters.sort();
+            letters.dedup();
+            let need = |l: u8| cells.iter().filter(|&&c| c == l).count();
             let unused = |g: &Group| g.words.iter().filter(|w| !used.contains(w)).count();
             let (start, step) = (mix(seed ^ block as u64) as usize, mix(seed ^ block as u64 ^ 0x9e3779b97f4a7c15) as usize);
             // a letter's first choice is spread over the tier so letters start far apart, and when the tier has nothing
@@ -302,8 +336,9 @@ pub fn plan_words<'a>(words: &'a [Word], pools: &Pools, seed: u64, scheme: &Sche
             picked_block = block;
         }
         let g = picks[letters.iter().position(|&x| x == letter).unwrap_or(0)];
-        let next_mark = marks.get(i + 1).map_or(plan.cells.len(), |m| m.1);
-        let room_before = at.saturating_sub(free_from);
+        let step = step_of(s);
+        let next_mark = marks.get(i + 1).map_or(plan.cells.len(), |m| m.2);
+        let room_before = at.saturating_sub(free_from) / step;
         // the most common unused words first, starting at a random spot among the first 12 so songs differ; free words
         // start anywhere in their pool, so they don't all come from the top
         let pool: Vec<usize> = g.words.iter().copied().filter(|w| !used.contains(w)).collect();
@@ -317,15 +352,14 @@ pub fn plan_words<'a>(words: &'a [Word], pools: &Pools, seed: u64, scheme: &Sche
         let w = &words[pick];
         let word = plan.words.len();
         plan.words.push(&w.word);
-        let stress = w.stress;
-        // syllable k sits k minus stress slots from the mark; ones that would run into the previous word or past the
-        // next mark are left off (the stressed one is always on its mark, which is always free)
+        // syllable k sits k minus stress slots from the mark; ones that would run into the previous word, past the next
+        // mark, or off the slots of their bar are left off (the stressed one is always on its mark, which is always free)
         w.syllables.iter().enumerate().for_each(|(k, text)| {
-            if let Some(s) = (at + k).checked_sub(stress).filter(|&s| s >= free_from && s < next_mark) {
-                plan.cells[s] = Some(Syllable { text, letter, stressed: k == stress, word });
+            if let Some(t) = (at + k * step).checked_sub(w.stress * step).filter(|&t| t >= free_from && t < next_mark && on_grid(&plan, t)) {
+                plan.cells[t] = Some(Syllable { text, letter, stressed: k == w.stress, word });
             }
         });
-        free_from = (at + w.syllables.len() - stress).min(next_mark);
+        free_from = (at + (w.syllables.len() - w.stress) * step).min(next_mark);
     }
     plan
 }
@@ -360,34 +394,32 @@ mod tests {
         text.split('_').take(2).map(|n| n.parse::<usize>().unwrap()).sum::<usize>() % 5
     }
 
-    fn plan_fake(scheme: &Scheme, seed: u64, bars: usize, check: impl Fn(&[Word], &Plan) -> bool) -> bool {
+    fn plan_fake(schemes: &[&Scheme], seed: u64, bars: usize, check: impl Fn(&[Word], &Plan) -> bool) -> bool {
         let words = fake_words();
         let (rhymes, onsets, free) = (rhyme_groups(&words, PERFECT), onset_groups(&words), [free_group(&words)]);
-        let plan = plan_words(&words, &Pools { rhymes: vec![&rhymes], onsets: &onsets, free: &free }, seed, scheme, bars);
+        let plan = plan_words(&words, &Pools { rhymes: vec![&rhymes], onsets: &onsets, free: &free }, seed, schemes, bars);
         check(&words, &plan)
     }
 
     // every mark of every bar holds a stressed syllable of its letter; within each block the same letter shares a group,
     // different letters never share a group or a stressed vowel, the same digit shares a first sound and different
     // digits never do; no word repeats; and each word's syllables that made it onto the timeline are in order
-    fn holds_for(scheme: &Scheme, seed: u64, bars: usize) -> bool {
-        plan_fake(scheme, seed, bars, |_, plan| holds_in(plan, scheme, bars))
+    fn holds_for(schemes: &[&Scheme], seed: u64, bars: usize) -> bool {
+        plan_fake(schemes, seed, bars, |_, plan| holds_in(plan, schemes, bars))
     }
 
-    fn holds_in(plan: &Plan, scheme: &Scheme, bars: usize) -> bool {
-        let d = display_division(scheme);
-        let slots = BEATS_PER_BAR * d;
-        let pattern = remap(&scheme.bars, scheme.division, d);
-        let len = pattern.len();
+    fn holds_in(plan: &Plan, schemes: &[&Scheme], bars: usize) -> bool {
+        let layout = block_layout(schemes, bars);
+        let pattern = |b: usize| remap(&schemes[layout[b].1].bars, schemes[layout[b].1].division, plan.division_of(b as isize))[layout[b].2].clone();
         let unique = plan.words.len() == plan.words.iter().collect::<std::collections::HashSet<_>>().len();
-        let marks_hit = (0..bars).all(|b| (0..slots).all(|s| match (pattern[b % len][s], plan.at(b as isize, s)) {
+        let right_split = (0..bars).all(|b| plan.division_of(b as isize) == display_division(schemes[layout[b].1]) && plan.block_of(b as isize) == layout[b].1);
+        let marks_hit = (0..bars).all(|b| pattern(b).iter().enumerate().all(|(s, &cell)| match (cell, plan.at(b as isize, s)) {
             (Some(l), Some(syl)) => syl.stressed && syl.letter == l,
             (Some(_), None) => false,
             (None, syl) => syl.is_none_or(|x| !x.stressed),
         }));
-        let p = plan;
-        let blocks_ok = (0..bars.div_ceil(len)).all(|block| {
-            let stressed: Vec<Syllable> = (block * len..((block + 1) * len).min(bars)).flat_map(|b| (0..slots).filter_map(move |s| p.at(b as isize, s))).filter(|x| x.stressed).collect();
+        let blocks_ok = (0..layout.last().map_or(0, |l| l.0 + 1)).all(|block| {
+            let stressed: Vec<Syllable> = (0..bars).filter(|&b| layout[b].0 == block).flat_map(|b| (0..BEATS_PER_BAR * plan.division_of(b as isize)).filter_map(move |s| plan.at(b as isize, s))).filter(|x| x.stressed).collect();
             stressed.iter().all(|a| stressed.iter().all(|b| match (kind(a.letter), kind(b.letter), a.letter == b.letter) {
                 (Kind::Rhyme, Kind::Rhyme, true) => group_of(a.text) == group_of(b.text),
                 (Kind::Rhyme, Kind::Rhyme, false) => group_of(a.text) != group_of(b.text) && group_of(a.text) % VOWELS.len() != group_of(b.text) % VOWELS.len(),
@@ -399,11 +431,11 @@ mod tests {
             let parts: Vec<usize> = plan.cells.iter().flatten().filter(|x| x.word == w).map(|x| x.text.rsplit('_').next().unwrap().parse().unwrap()).collect();
             parts.windows(2).all(|p| p[1] == p[0] + 1)
         });
-        unique && marks_hit && blocks_ok && in_order
+        unique && right_split && marks_hit && blocks_ok && in_order
     }
 
     fn holds(s: &Scheme) -> bool {
-        (0..100u64).all(|seed| holds_for(s, mix(seed), 40))
+        (0..100u64).all(|seed| holds_for(&[s], mix(seed), 40))
     }
 
     #[test]
@@ -422,13 +454,26 @@ mod tests {
         assert!(holds(&Scheme { name: String::new(), division, bars }));
     }
 
+    // blocks of different splits and lengths in a row, each bar shown in its own block's split, and lead in syllables
+    // that would land between the slots of the bar before are left off rather than drawn out of place
+    #[test]
+    fn mixed_blocks_hold() {
+        let parse = |p: &str| {
+            let (division, bars) = parse_pattern(p).unwrap();
+            Scheme { name: String::new(), division, bars }
+        };
+        let (tri, quarter, sixteenth, eight) = (parse("A..A..B..A../..C..B..C.../D.D.D.....A./AB.CD......."), parse("AABB"), parse("...A...A...A...A/...B...B...B...B"), parse("...A/...A/...B/...B/...A/...A/...C/...C"));
+        assert!((0..100u64).all(|seed| holds_for(&[&tri, &quarter, &sixteenth, &eight], mix(seed), 40)));
+        assert!((0..100u64).all(|seed| holds_for(&[&sixteenth, &tri], mix(seed), 40)));
+    }
+
     #[test]
     fn alliteration_and_free_words_hold() {
         let (division, bars) = parse_pattern("1.?A/1..A/2.2B/?..B").unwrap();
         let s = Scheme { name: String::new(), division, bars };
-        assert!((0..100u64).all(|seed| holds_for(&s, mix(seed), 16)));
+        assert!((0..100u64).all(|seed| holds_for(&[&s], mix(seed), 16)));
         // alliteration words are stressed on their first syllable, so nothing leads in before the mark
-        assert!(plan_fake(&s, 3, 16, |_, plan| (0..16).all(|b| plan.at(b, 0).is_some_and(|x| x.stressed && kind(x.letter) == Kind::Alliteration) || b % 4 > 1)));
+        assert!(plan_fake(&[&s], 3, 16, |_, plan| (0..16).all(|b| plan.at(b, 0).is_some_and(|x| x.stressed && kind(x.letter) == Kind::Alliteration) || b % 4 > 1)));
     }
 
     #[test]
@@ -437,7 +482,7 @@ mod tests {
         let s = Scheme { name: String::new(), division, bars };
         assert_eq!(display_division(&s), 2);
         // the mark is beat 4, slot 6 of 8; some word in 8 bars has syllables before its stress in slots 4 and 5
-        assert!(plan_fake(&s, 7, 8, |_, plan| (0..8).all(|b| plan.at(b, 6).is_some_and(|x| x.stressed)) && (0..8).any(|b| plan.at(b, 5).is_some_and(|x| !x.stressed))));
+        assert!(plan_fake(&[&s], 7, 8, |_, plan| (0..8).all(|b| plan.at(b, 6).is_some_and(|x| x.stressed)) && (0..8).any(|b| plan.at(b, 5).is_some_and(|x| !x.stressed))));
     }
 
     #[test]
@@ -492,7 +537,7 @@ mod tests {
         let (onsets, free) = (onset_groups(&words), [free_group(&words)]);
         let groups = Pools { rhymes: tiers_for(&all, mode), onsets: &onsets, free: &free };
         let bad: Vec<&str> = schemes.iter().filter(|s| !(0..20u64).all(|seed| {
-            let plan = plan_words(&words, &groups, mix(seed), s, 120);
+            let plan = plan_words(&words, &groups, mix(seed), &[s], 120);
             let d = display_division(s);
             let pattern = remap(&s.bars, s.division, d);
             let filled = (0..120).all(|b| (0..BEATS_PER_BAR * d).all(|k| pattern[b % pattern.len()][k].is_none() || plan.at(b as isize, k).is_some_and(|x| x.stressed)));

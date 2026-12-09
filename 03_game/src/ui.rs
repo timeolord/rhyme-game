@@ -88,7 +88,7 @@ fn slot_alpha(s: f32) -> f32 {
 // negative for intro bars, which only get syllables when the first word's lead in reaches back into them
 #[allow(clippy::too_many_arguments)]
 fn draw_row(plan: &Plan, bar: isize, y: f32, alpha: f32, now: bool, in_slot: Option<usize>) {
-    let div = plan.division;
+    let div = plan.division_of(bar);
     let slots = BEATS_PER_BAR * div;
     let slot_w = (screen_width() - 80.0) / slots as f32;
     let cx = |s: usize| 40.0 + slot_w * (s as f32 + 0.5);
@@ -153,8 +153,7 @@ fn draw_row(plan: &Plan, bar: isize, y: f32, alpha: f32, now: bool, in_slot: Opt
     });
 }
 
-pub fn draw_frame(g: &Grid, plan: &Plan, scheme: &Scheme, pos: f64, status: &str) {
-    let div = plan.division;
+pub fn draw_frame(g: &Grid, plan: &Plan, name: &str, pos: f64, status: &str) {
     clear_background(BG);
     let h = screen_height();
     let bar = index_at(&g.downbeats, pos);
@@ -162,9 +161,10 @@ pub fn draw_frame(g: &Grid, plan: &Plan, scheme: &Scheme, pos: f64, status: &str
     let beat = index_at(&g.beats, pos);
     let in_bar = bar.and_then(|b| beat.map(|i| i.saturating_sub(nearest_index(&g.beats, g.downbeats[b])).min(BEATS_PER_BAR - 1)));
     let through = beat.and_then(|i| g.beats.get(i + 1).map(|next| ((pos - g.beats[i]) / (next - g.beats[i])).clamp(0.0, 0.999)));
-    let in_slot = in_bar.map(|k| k * div + (through.unwrap_or(0.0) * div as f64) as usize);
     let first = start_bar(g);
     let n = bar.unwrap_or(0);
+    let div = plan.division_of(n as isize - first as isize);
+    let in_slot = in_bar.map(|k| k * div + (through.unwrap_or(0.0) * div as f64) as usize);
 
     // eased glide right after each 1: rows start one slot low and settle into place
     let since = bar.map_or(SCROLL_SECONDS, |b| pos - g.downbeats[b]);
@@ -186,7 +186,7 @@ pub fn draw_frame(g: &Grid, plan: &Plan, scheme: &Scheme, pos: f64, status: &str
         centered(&format!("intro, words in {} bar{}", left, if left == 1 { "" } else { "s" }), seek_bar().y - 26.0, 26.0, GRAY);
     }
 
-    let name = if scheme.name.is_empty() { "unnamed" } else { &scheme.name };
+    let name = if name.is_empty() { "unnamed" } else { name };
     centered(&format!("{:.1} bpm   {}   {}", local_bpm(g, pos), name, status), h - 64.0, 22.0, GRAY);
 }
 

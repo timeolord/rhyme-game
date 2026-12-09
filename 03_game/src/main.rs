@@ -20,8 +20,8 @@ fn word_bars(g: &Grid) -> usize {
     g.downbeats.len().saturating_sub(start_bar(g))
 }
 
-fn plan_for<'a>(words: &'a [Word], pools: &Pools, seed: u64, scheme: &Scheme, g: &Grid) -> Plan<'a> {
-    plan_words(words, pools, seed, scheme, word_bars(g))
+fn plan_for<'a>(words: &'a [Word], pools: &Pools, seed: u64, schemes: &[&Scheme], g: &Grid) -> Plan<'a> {
+    plan_words(words, pools, seed, schemes, word_bars(g))
 }
 
 async fn load_text(path: &str) -> String {
@@ -60,7 +60,7 @@ async fn snapshots(args: &[String], analysis: &Analysis, words: &[Word], groups:
         let inner = Scheme { name: String::from("triplets"), division, bars };
         let away = vec2(-1.0, -1.0);
         for t in &times {
-            draw_frame(&grid, &plan_for(words, groups, 1, &schemes[0], &grid), &schemes[0], *t, "snapshot");
+            draw_frame(&grid, &plan_for(words, groups, 1, &[&schemes[0]], &grid), &schemes[0].name, *t, "snapshot");
             draw_seek_bar(&seek_bar(), &grid, *t, analysis.duration, false);
             draw_controls(true, false, away);
             draw_button_bar(&schemes, 0, false, PERFECT, away);
@@ -70,7 +70,7 @@ async fn snapshots(args: &[String], analysis: &Analysis, words: &[Word], groups:
         }
         let shots: [(&str, Box<dyn Fn()>); 3] = [
             ("menu", Box::new(|| {
-                draw_frame(&grid, &plan_for(words, groups, 1, &schemes[0], &grid), &schemes[0], first, "snapshot");
+                draw_frame(&grid, &plan_for(words, groups, 1, &[&schemes[0]], &grid), &schemes[0].name, first, "snapshot");
                 draw_seek_bar(&seek_bar(), &grid, first, analysis.duration, false);
                 draw_button_bar(&schemes, 0, true, PERFECT, dropdown_item(1).center());
             })),
@@ -79,7 +79,7 @@ async fn snapshots(args: &[String], analysis: &Analysis, words: &[Word], groups:
                 draw_editor(&ed, &schemes, vec2(-1.0, -1.0));
             })),
             ("inner", Box::new(|| {
-                draw_frame(&grid, &plan_for(words, groups, 1, &inner, &grid), &inner, first, "snapshot");
+                draw_frame(&grid, &plan_for(words, groups, 1, &[&inner], &grid), &inner.name, first, "snapshot");
                 draw_seek_bar(&seek_bar(), &grid, first, analysis.duration, false);
             })),
         ];
@@ -255,7 +255,7 @@ async fn main() {
             }
             match &editor {
                 Some(ed) => draw_editor(ed, &schemes, mouse.into()),
-                None => draw_frame(&s.grid, &plan, &schemes[scheme], s.song_time, &status),
+                None => draw_frame(&s.grid, &plan, &schemes[scheme].name, s.song_time, &status),
             }
             next_frame().await;
             continue;
@@ -353,12 +353,12 @@ async fn main() {
         // replan only when something the plan depends on changed: new words, another scheme, or a moved start
         let key = (seed, schemes[scheme].clone(), word_bars(&s.grid), mode);
         if plan_key.as_ref() != Some(&key) {
-            plan = plan_for(&words, &pools(mode), seed, &schemes[scheme], &s.grid);
+            plan = plan_for(&words, &pools(mode), seed, &[&schemes[scheme]], &s.grid);
             plan_key = Some(key);
         }
         // hovering a button explains it in the status line
         let hint = (!menu_open).then(|| control_at(mouse.into()).map(control_hint).or_else(|| mode_hint(mouse.into()))).flatten();
-        draw_frame(&s.grid, &plan, &schemes[scheme], pos, hint.unwrap_or(&status));
+        draw_frame(&s.grid, &plan, &schemes[scheme].name, pos, hint.unwrap_or(&status));
         draw_seek_bar(&bar, &s.grid, pos, s.duration, s.drag.is_some());
         draw_controls(s.player.playing(), tapping, mouse.into());
         draw_button_bar(&schemes, scheme, menu_open, mode, mouse.into());
