@@ -1,24 +1,18 @@
 // freestyle over your own beat: bars scroll past, each with rhyme words on the beats its scheme marks
-// run from the workspace root: cargo run --release --manifest-path 03_game/Cargo.toml -- <beat name>
+// desktop: run from the workspace root, cargo run --release --manifest-path 03_game/Cargo.toml -- <beat name>
+// browser: built for wasm32 by 04_web/build_game.fish, the page hands it beats (see 04_web/site)
 mod grid;
+mod platform;
 mod scheme;
 mod ui;
 
 use grid::*;
-use kira::sound::PlaybackState;
-use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
-use kira::{AudioManager, AudioManagerSettings, DefaultBackend, Tween};
 use macroquad::prelude::*;
+use platform::*;
 use scheme::*;
-use serde::Deserialize;
 use ui::*;
 
 const TAP_TIMEOUT: f64 = 2.0;
-const SCHEMES_FILE: &str = "_shared/schemes.txt";
-
-fn load<T: for<'de> Deserialize<'de>>(path: &str) -> T {
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"))).unwrap_or_else(|e| panic!("{path}: {e}"))
-}
 
 // bars from where the words start to the end of the song
 fn word_bars(g: &Grid) -> usize {
@@ -29,26 +23,42 @@ fn plan_for<'a>(groups: &'a [Group], seed: u64, scheme: &Scheme, g: &Grid) -> Pl
     plan_words(groups, seed, scheme, word_bars(g))
 }
 
-// writes the scheme into the schemes file, replacing one with the same name
-fn save_scheme(s: &Scheme) -> std::io::Result<()> {
-    let text = std::fs::read_to_string(SCHEMES_FILE).unwrap_or_default();
-    std::fs::write(SCHEMES_FILE, upsert_line(&text, s))
+async fn load_text(path: &str) -> String {
+    macroquad::file::load_string(path).await.unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
-#[macroquad::main("rhyme game")]
-async fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let name = args.get(1).expect("usage: rhyme_game <beat name> [--snap <out dir> <seconds>...], see 01_analyze/output/");
-    let analysis: Analysis = load(&format!("01_analyze/output/{name}/analysis.json"));
-    let groups: Vec<Group> = load("02_corpus/output/rhymes.json");
-    let mut schemes = parse_schemes(&std::fs::read_to_string(SCHEMES_FILE).expect(SCHEMES_FILE));
-    assert!(!schemes.is_empty(), "{SCHEMES_FILE} has no valid schemes");
-    warm_fonts();
+// everything that belongs to one beat, rebuilt whenever a new beat arrives
+struct Session {
+    duration: f64,
+    auto: Grid,
+    grid: Grid,
+    player: Player,
+    taps: Vec<f64>,
+    // each tap session starts from a snapshot, and earlier tapped regions are fenced off by their start times
+    tap_base: Grid,
+    anchors: Vec<f64>,
+    anchors_base: Vec<f64>,
+    // while dragging, the knob position is a preview and the actual seek happens on release
+    drag: Option<f64>,
+    // the smoothed song time the screen follows
+    song_time: f64,
+}
 
-    // snapshot mode: draw the frame at each given song time to a png, no audio, fixed words, then exit;
-    // after those it also draws the open dropdown, the editor, and a frame with internal rhymes
-    if args.get(2).is_some_and(|a| a == "--snap") {
-        let out = args.get(3).expect("--snap needs an output dir");
+fn new_session(a: &Analysis, player: Player) -> Session {
+    let grid = grid_from_analysis(a);
+    Session { duration: a.duration, auto: grid.clone(), tap_base: grid.clone(), grid, song_time: player.position(), player, taps: Vec::new(), anchors: Vec::new(), anchors_base: Vec::new(), drag: None }
+}
+
+fn draw_waiting() {
+    clear_background(Color::from_rgba(18, 18, 24, 255));
+    let text = "pick a beat to start";
+    let d = measure_text(text, None, 32, 1.0);
+    draw_text(text, (screen_width() - d.width) / 2.0, screen_height() / 2.0, 32.0, GRAY);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn snapshots(args: &[String], analysis: &Analysis, groups: &[Group], schemes: &[Scheme]) {
+    let out = args.get(3).expect("--snap needs an output dir");
         let grid = grid_from_analysis(&analysis);
         let times: Vec<f64> = args[4..].iter().map(|t| t.parse::<f64>().expect("snapshot times are seconds")).collect();
         let first = times.first().copied().unwrap_or(0.0);
@@ -82,41 +92,65 @@ async fn main() {
             get_screen_data().export_png(&format!("{out}/{shot}.png"));
             next_frame().await;
         }
-        return;
-    }
+}
 
-    let mut manager = AudioManager::<DefaultBackend>::new(AudioManagerSettings::default()).expect("audio device");
-    let sound = StaticSoundData::from_file(format!("01_analyze/output/{name}/audio.wav")).expect("audio.wav");
-    // loop the whole beat so it keeps going while you freestyle
-    let mut handle: StaticSoundHandle = manager.play(sound.loop_region(..)).expect("play");
+#[macroquad::main("rhyme game")]
+async fn main() {
+    let groups: Vec<Group> = serde_json::from_str(&load_text(RHYMES_FILE).await).expect("rhymes json");
+    let default_schemes = load_text(SCHEMES_FILE).await;
+    // a browser's saved schemes win over the defaults, as long as they still parse
+    let mut schemes_text = stored_schemes().filter(|t| !parse_schemes(t).is_empty()).unwrap_or(default_schemes);
+    let mut schemes = parse_schemes(&schemes_text);
+    assert!(!schemes.is_empty(), "{SCHEMES_FILE} has no valid schemes");
+    warm_fonts();
 
-    let auto = grid_from_analysis(&analysis);
-    let mut grid = auto.clone();
-    let mut taps: Vec<f64> = Vec::new();
-    // each tap session starts from a snapshot, and earlier tapped regions are fenced off by their start times
-    let mut tap_base = grid.clone();
-    let mut anchors: Vec<f64> = Vec::new();
-    let mut anchors_base: Vec<f64> = Vec::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut session = {
+        let args: Vec<String> = std::env::args().collect();
+        let name = args.get(1).expect("usage: rhyme_game <beat name> [--snap <out dir> <seconds>...], see 01_analyze/output/");
+        let analysis: Analysis = serde_json::from_str(&load_text(&format!("01_analyze/output/{name}/analysis.json")).await).expect("analysis json");
+        // snapshot mode: draw the frame at each given song time to a png, no audio, fixed words, then exit
+        if args.get(2).is_some_and(|a| a == "--snap") {
+            snapshots(&args, &analysis, &groups, &schemes).await;
+            return;
+        }
+        Some(new_session(&analysis, open_player(&format!("01_analyze/output/{name}/audio.wav"))))
+    };
+    #[cfg(target_arch = "wasm32")]
+    let mut session: Option<Session> = None;
+
     let mut seed: u64 = mix(get_time().to_bits());
     // every word of the song, worked out up front so none repeats, and what it was worked out from
-    let mut plan = plan_for(&groups, seed, &schemes[0], &grid);
+    let mut plan: Plan = Vec::new();
     let mut plan_key: Option<(u64, Scheme, usize)> = None;
     let mut status = String::from("auto grid");
     let mut scheme: usize = 0;
     let mut menu_open = false;
     // the scheme editor, open while this is some
     let mut editor: Option<Editor> = None;
-    // while dragging, the knob position is a preview and the actual seek happens on release
-    let mut drag: Option<f64> = None;
-    // the smoothed song time the screen follows, and the wall clock of the last frame
-    let mut song_time = handle.position();
     let mut last_frame = get_time();
 
     loop {
+        // the page can hand over a new beat at any time; it starts playing it itself
+        if let Some((json, player)) = next_beat() {
+            match serde_json::from_str::<Analysis>(&json) {
+                Ok(a) => {
+                    session = Some(new_session(&a, player));
+                    plan_key = None;
+                    status = String::from("auto grid");
+                }
+                Err(e) => status = format!("bad beat data: {e}"),
+            }
+        }
+        let Some(s) = session.as_mut() else {
+            draw_waiting();
+            next_frame().await;
+            continue;
+        };
         let bar = seek_bar();
         let mouse = mouse_position();
         let now = get_time();
-        song_time = smooth_clock(song_time, handle.position(), now - last_frame, handle.state() == PlaybackState::Playing);
+        s.song_time = smooth_clock(s.song_time, s.player.position(), now - last_frame, s.player.playing());
         last_frame = now;
 
         // while the editor is open it takes every click and key, the beat keeps playing underneath
@@ -136,11 +170,13 @@ async fn main() {
                 }
                 EditorAction::Save if ed.name.trim().is_empty() => editor = Some(Editor { note: String::from("type a name first"), ..ed }),
                 EditorAction::Save => {
-                    let s = Scheme { name: ed.name.trim().to_string(), division: ed.division, bars: ed.bars.clone() };
-                    match save_scheme(&s) {
-                        Ok(()) => {
-                            status = format!("saved {} to {SCHEMES_FILE}", s.name);
-                            (schemes, scheme) = upsert(&schemes, s);
+                    let saved = Scheme { name: ed.name.trim().to_string(), division: ed.division, bars: ed.bars.clone() };
+                    let text = upsert_line(&schemes_text, &saved);
+                    match store_schemes(&text) {
+                        Ok(where_to) => {
+                            status = format!("{} {where_to}", saved.name);
+                            schemes_text = text;
+                            (schemes, scheme) = upsert(&schemes, saved);
                         }
                         Err(e) => editor = Some(Editor { note: format!("could not save: {e}"), ..ed }),
                     }
@@ -148,7 +184,7 @@ async fn main() {
             }
             match &editor {
                 Some(ed) => draw_editor(ed, &schemes, mouse.into()),
-                None => draw_frame(&grid, &plan, &schemes[scheme], song_time, &status),
+                None => draw_frame(&s.grid, &plan, &schemes[scheme], s.song_time, &status),
             }
             next_frame().await;
             continue;
@@ -167,65 +203,62 @@ async fn main() {
         if menu_click {
             (menu_open, scheme) = dropdown_click(menu_open, scheme, schemes.len(), mouse.into());
         }
-        if !menu_click && is_mouse_button_pressed(MouseButton::Left) && on_seek_bar(&bar, mouse) || drag.is_some() && is_mouse_button_down(MouseButton::Left) {
-            drag = Some(seek_time(&bar, mouse.0, analysis.duration));
+        if !menu_click && is_mouse_button_pressed(MouseButton::Left) && on_seek_bar(&bar, mouse) || s.drag.is_some() && is_mouse_button_down(MouseButton::Left) {
+            s.drag = Some(seek_time(&bar, mouse.0, s.duration));
         }
-        if let Some(t) = drag.filter(|_| is_mouse_button_released(MouseButton::Left)) {
-            handle.seek_to(t);
-            taps.clear();
-            drag = None;
+        if let Some(t) = s.drag.filter(|_| is_mouse_button_released(MouseButton::Left)) {
+            s.player.seek(t);
+            s.taps.clear();
+            s.drag = None;
         }
-        let pos = drag.unwrap_or(song_time);
-        if is_key_pressed(KeyCode::Escape) { break }
+        let pos = s.drag.unwrap_or(s.song_time);
+        if CAN_QUIT && is_key_pressed(KeyCode::Escape) { break }
         if is_key_pressed(KeyCode::Space) {
-            match handle.state() {
-                PlaybackState::Playing => handle.pause(Tween::default()),
-                _ => handle.resume(Tween::default()),
-            }
+            if s.player.playing() { s.player.pause() } else { s.player.resume() }
         }
         if is_key_pressed(KeyCode::T) {
-            if taps.last().is_some_and(|&l| (pos - l).abs() > TAP_TIMEOUT) { taps.clear() }
-            if taps.is_empty() {
-                tap_base = grid.clone();
-                anchors_base = anchors.clone();
+            if s.taps.last().is_some_and(|&l| (pos - l).abs() > TAP_TIMEOUT) { s.taps.clear() }
+            if s.taps.is_empty() {
+                s.tap_base = s.grid.clone();
+                s.anchors_base = s.anchors.clone();
             }
-            taps.push(pos);
-            if taps.len() >= 4 {
-                let until = anchors_base.iter().copied().filter(|&a| a > taps[0] + 0.1).fold(analysis.duration, f64::min);
-                grid = apply_taps(&tap_base, &taps, until);
-                anchors = [anchors_base.clone(), vec![fit_taps(&taps).0]].concat();
-                status = format!("tapped {}-{} ({} taps)", clock(taps[0]), clock(until), taps.len());
+            s.taps.push(pos);
+            if s.taps.len() >= 4 {
+                let until = s.anchors_base.iter().copied().filter(|&a| a > s.taps[0] + 0.1).fold(s.duration, f64::min);
+                s.grid = apply_taps(&s.tap_base, &s.taps, until);
+                s.anchors = [s.anchors_base.clone(), vec![fit_taps(&s.taps).0]].concat();
+                status = format!("tapped {}-{} ({} taps)", clock(s.taps[0]), clock(until), s.taps.len());
             } else {
-                status = format!("tapping {}/4", taps.len());
+                status = format!("tapping {}/4", s.taps.len());
             }
         }
-        if is_key_pressed(KeyCode::Right) { grid = shift_phase(&grid, 1) }
-        if is_key_pressed(KeyCode::Left) { grid = shift_phase(&grid, -1) }
-        if is_key_pressed(KeyCode::LeftBracket) { grid = half_time(&grid) }
-        if is_key_pressed(KeyCode::RightBracket) { grid = double_time(&grid) }
-        if is_key_pressed(KeyCode::Up) { grid = shift_start(&grid, 1) }
-        if is_key_pressed(KeyCode::Down) { grid = shift_start(&grid, -1) }
+        if is_key_pressed(KeyCode::Right) { s.grid = shift_phase(&s.grid, 1) }
+        if is_key_pressed(KeyCode::Left) { s.grid = shift_phase(&s.grid, -1) }
+        if is_key_pressed(KeyCode::LeftBracket) { s.grid = half_time(&s.grid) }
+        if is_key_pressed(KeyCode::RightBracket) { s.grid = double_time(&s.grid) }
+        if is_key_pressed(KeyCode::Up) { s.grid = shift_start(&s.grid, 1) }
+        if is_key_pressed(KeyCode::Down) { s.grid = shift_start(&s.grid, -1) }
         if is_key_pressed(KeyCode::N) { seed = mix(seed) }
         if is_key_pressed(KeyCode::S) { scheme = (scheme + 1) % schemes.len() }
         if is_key_pressed(KeyCode::R) {
-            handle.seek_to(0.0);
-            handle.resume(Tween::default());
-            taps.clear();
+            s.player.seek(0.0);
+            s.player.resume();
+            s.taps.clear();
         }
         if is_key_pressed(KeyCode::G) {
-            grid = auto.clone();
-            taps.clear();
-            anchors.clear();
+            s.grid = s.auto.clone();
+            s.taps.clear();
+            s.anchors.clear();
             status = String::from("auto grid");
         }
         // replan only when something the plan depends on changed: new words, another scheme, or a moved start
-        let key = (seed, schemes[scheme].clone(), word_bars(&grid));
+        let key = (seed, schemes[scheme].clone(), word_bars(&s.grid));
         if plan_key.as_ref() != Some(&key) {
-            plan = plan_for(&groups, seed, &schemes[scheme], &grid);
+            plan = plan_for(&groups, seed, &schemes[scheme], &s.grid);
             plan_key = Some(key);
         }
-        draw_frame(&grid, &plan, &schemes[scheme], pos, &status);
-        draw_seek_bar(&bar, &grid, pos, analysis.duration, drag.is_some());
+        draw_frame(&s.grid, &plan, &schemes[scheme], pos, &status);
+        draw_seek_bar(&bar, &s.grid, pos, s.duration, s.drag.is_some());
         draw_button_bar(&schemes, scheme, menu_open, mouse.into());
         next_frame().await
     }
