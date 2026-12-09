@@ -36,7 +36,21 @@ const remember = (key, ptr, len) => {
 };
 
 // the beat plays on a loop through web audio; position is what you hear now, so output latency is taken off
-const player = { ctx: null, buffer: null, source: null, startedAt: 0, offset: 0, playing: false };
+const player = { ctx: null, buffer: null, source: null, startedAt: 0, offset: 0, playing: false, listen: null, bus: null };
+const VOLUME_KEY = "rhyme-game-volume";
+
+// the audio graph, made once with the context: the beat goes to the speakers through the volume control ("listen"),
+// and separately into "bus", which the recorder taps at full level no matter where the volume slider sits
+const ensureGraph = () => {
+  player.ctx = player.ctx || new AudioContext();
+  if (!player.listen) {
+    player.listen = player.ctx.createGain();
+    player.listen.gain.value = Number($("volume").value);
+    player.listen.connect(player.ctx.destination);
+    player.bus = player.ctx.createGain();
+  }
+  player.ctx.resume();
+};
 
 const latency = () => (player.ctx ? (player.ctx.outputLatency || 0) + (player.ctx.baseLatency || 0) : 0);
 
@@ -61,7 +75,8 @@ const startAt = (offset) => {
   const s = player.ctx.createBufferSource();
   s.buffer = player.buffer;
   s.loop = true;
-  s.connect(player.ctx.destination);
+  s.connect(player.listen);
+  s.connect(player.bus);
   s.start(0, offset);
   player.source = s;
   player.startedAt = player.ctx.currentTime;
@@ -259,8 +274,7 @@ const playBytes = async (bytes, name) => {
   $("analysis").hidden = false;
   try {
     // the audio context has to come from this click or drop, or the browser keeps it muted
-    player.ctx = player.ctx || new AudioContext();
-    player.ctx.resume();
+    ensureGraph();
     $("analysis-status").textContent = "decoding";
     $("analysis-progress").value = 0;
     const id = await sha256(bytes);
@@ -284,7 +298,7 @@ const playBytes = async (bytes, name) => {
     channels.set(0, new TextEncoder().encode(json));
     startAt(0);
     $("setup").hidden = true;
-    $("new-beat").hidden = false;
+    $("top-bar").hidden = false;
     $("glcanvas").focus();
   } catch (e) {
     showError(`could not use that beat: ${e.message}`);
@@ -321,12 +335,13 @@ drop.addEventListener("drop", (e) => {
   useFile(e.dataTransfer.files[0]);
 });
 $("new-beat").addEventListener("click", () => {
+  if (recording.recorder) recording.recorder.stop();
   pause();
   $("file").value = "";
   $("drop-text").textContent = "choose an audio file, or drop one here";
   $("analysis").hidden = true;
   $("setup").hidden = false;
-  $("new-beat").hidden = true;
+  $("top-bar").hidden = true;
 });
 refreshLibrary();
 
@@ -337,6 +352,137 @@ if (testBeat) {
     .then((r) => r.blob())
     .then((b) => useFile(new File([b], testBeat.split("/").pop())));
 }
+
+// volume only changes what you hear, it is remembered between visits
+try {
+  const saved = localStorage.getItem(VOLUME_KEY);
+  if (saved !== null) $("volume").value = saved;
+} catch (_) {
+  // no storage, the slider starts at its default
+}
+$("volume").addEventListener("input", () => {
+  if (player.listen) player.listen.gain.value = Number($("volume").value);
+  try {
+    localStorage.setItem(VOLUME_KEY, $("volume").value);
+  } catch (_) {
+    // the volume just won't be remembered
+  }
+});
+
+// recording: your microphone mixed with the beat, as audio only or with the game canvas as video. the mic is taken
+// raw (no echo cancellation, noise suppression or auto gain, they mangle rapping), so headphones keep the beat out of it.
+// your voice reaches the recorder later than the beat did, by the time the beat takes to reach your ears plus the
+// time your voice takes to come in through the mic, so the beat going into the recording is delayed by exactly that
+const recording = { recorder: null, mic: null, chunks: [], started: 0, timer: 0, kind: "" };
+
+const pickType = (types) => types.find((t) => MediaRecorder.isTypeSupported(t)) || "";
+
+const startRecording = async (kind) => {
+  try {
+    ensureGraph();
+    const ctx = player.ctx;
+    recording.mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    const track = recording.mic.getAudioTracks()[0];
+    const inputLatency = (track.getSettings && track.getSettings().latency) || 0.01;
+    const out = ctx.createMediaStreamDestination();
+    const delay = ctx.createDelay(1);
+    delay.delayTime.value = Math.min(0.9, latency() + inputLatency);
+    // the beat sits a little under the voice, and a limiter catches the peaks so the sum never clips
+    const beatLevel = ctx.createGain();
+    beatLevel.gain.value = 0.7;
+    const limiter = new DynamicsCompressorNode(ctx, { threshold: -3, knee: 0, ratio: 20, attack: 0.002, release: 0.1 });
+    player.bus.connect(delay).connect(beatLevel).connect(limiter);
+    ctx.createMediaStreamSource(recording.mic).connect(limiter);
+    limiter.connect(out);
+    recording.nodes = [delay, beatLevel, limiter, out];
+    const stream = kind === "video" ? new MediaStream([...$("glcanvas").captureStream(60).getVideoTracks(), ...out.stream.getAudioTracks()]) : out.stream;
+    const mimeType =
+      kind === "video"
+        ? pickType(["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm", "video/mp4"])
+        : pickType(["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/webm", "audio/mp4"]);
+    recording.recorder = new MediaRecorder(stream, mimeType ? { mimeType } : {});
+    recording.chunks = [];
+    recording.kind = kind;
+    recording.recorder.ondataavailable = (e) => e.data.size && recording.chunks.push(e.data);
+    recording.recorder.onstop = saveRecording;
+    recording.recorder.start(1000);
+    recording.started = Date.now();
+    recording.timer = setInterval(showRecording, 250);
+    showRecording();
+  } catch (e) {
+    stopTracks();
+    alert(`could not start recording: ${e.message}`);
+  }
+};
+
+const stopTracks = () => {
+  if (recording.mic) recording.mic.getTracks().forEach((t) => t.stop());
+  (recording.nodes || []).forEach((n) => n.disconnect());
+  player.bus && recording.nodes && player.bus.disconnect(recording.nodes[0]);
+  recording.mic = null;
+  recording.nodes = null;
+};
+
+// browsers write webm recordings without a duration, so players show no length and seek badly. this adds one to the
+// segment info: find the Info element (id 15 49 a9 66), append a Duration (id 44 89, float64 in milliseconds at the
+// default timecode scale), and rewrite Info's size as an 8 byte vint. the segment's own size is "unknown" in these
+// files, so nothing above Info needs touching
+const withDuration = async (blob, ms) => {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const find = (seq, from = 0) => {
+    for (let i = from; i < Math.min(bytes.length, 65536) - seq.length; i++) if (seq.every((b, k) => bytes[i + k] === b)) return i;
+    return -1;
+  };
+  const info = find([0x15, 0x49, 0xa9, 0x66]);
+  if (info < 0) return blob;
+  const first = bytes[info + 4];
+  const len = Math.clz32(first) - 23;
+  if (len < 1 || len > 8) return blob;
+  const size = [...bytes.subarray(info + 5, info + 4 + len)].reduce((v, b) => v * 256 + b, first & (0xff >> len));
+  const start = info + 4 + len;
+  const content = bytes.subarray(start, start + size);
+  // already has one, leave it
+  if ([...content.keys()].some((i) => content[i] === 0x44 && content[i + 1] === 0x89)) return blob;
+  const duration = new Uint8Array(11);
+  duration.set([0x44, 0x89, 0x88]);
+  new DataView(duration.buffer).setFloat64(3, ms);
+  const newSize = size + duration.length;
+  const header = new Uint8Array(12);
+  header.set([0x15, 0x49, 0xa9, 0x66, 0x01]);
+  [...Array(7)].forEach((_, k) => (header[5 + k] = Math.floor(newSize / 256 ** (6 - k)) % 256));
+  return new Blob([bytes.subarray(0, info), header, content, duration, bytes.subarray(start + size)], { type: blob.type });
+};
+
+// the finished file downloads straight away, named by kind and time
+const saveRecording = async () => {
+  clearInterval(recording.timer);
+  stopTracks();
+  const type = recording.recorder.mimeType || recording.chunks[0]?.type || "";
+  const ext = type.includes("mp4") ? (recording.kind === "video" ? "mp4" : "m4a") : type.includes("ogg") ? "ogg" : "webm";
+  const raw = new Blob(recording.chunks, { type });
+  const blob = ext === "webm" ? await withDuration(raw, Date.now() - recording.started) : raw;
+  const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: `rhyme-game-${recording.kind}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.${ext}` });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  recording.recorder = null;
+  showRecording();
+};
+
+const showRecording = () => {
+  const on = !!recording.recorder;
+  const secs = Math.floor((Date.now() - recording.started) / 1000);
+  const time = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+  [["audio", "record-audio"], ["video", "record-video"]].forEach(([kind, id]) => {
+    const mine = on && recording.kind === kind;
+    $(id).textContent = mine ? `stop ${time}` : `record ${kind}`;
+    $(id).classList.toggle("recording", mine);
+    $(id).disabled = on && !mine;
+  });
+};
+
+["audio", "video"].forEach((kind) =>
+  $(`record-${kind}`).addEventListener("click", () => (recording.recorder ? recording.recorder.stop() : startRecording(kind))),
+);
 
 // typing a scheme name in the editor goes to the canvas; without this, firefox treats the letters as a search of
 // the page. gl.js has already read the character through its own handler by the time this runs

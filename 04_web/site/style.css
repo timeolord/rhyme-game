@@ -20,9 +20,14 @@ progress::-moz-progress-bar { background: var(--accent); }
 .drop { display: block; border: 1px dashed var(--edge); padding: 24px 16px; text-align: center; cursor: pointer; background: var(--panel); }
 .drop.over, .drop:hover { border-color: var(--accent); }
 .drop input { display: none; }
-#new-beat { position: fixed; top: 14px; left: 14px; background: var(--panel); color: var(--text); border: 1px solid var(--edge); font: inherit; padding: 6px 12px; cursor: pointer; }
-#new-beat:hover { border-color: var(--accent); }
-#new-beat[hidden] { display: none; }
+#top-bar { position: fixed; top: 14px; left: 14px; display: flex; gap: 8px; align-items: center; }
+#top-bar[hidden] { display: none; }
+#top-bar button { background: var(--panel); color: var(--text); border: 1px solid var(--edge); font: inherit; padding: 6px 12px; cursor: pointer; }
+#top-bar button:hover:not(:disabled) { border-color: var(--accent); }
+#top-bar button:disabled { opacity: 0.4; cursor: default; }
+#top-bar button.recording { border-color: #ff4d4d; color: #ff6b6b; }
+.volume { display: flex; align-items: center; gap: 6px; color: var(--dim); background: var(--panel); border: 1px solid var(--edge); padding: 4px 10px; }
+.volume input { width: 90px; accent-color: var(--accent); }
 .credits { margin-top: 32px; }
 .credits a { color: var(--dim); }
 .credits a:hover { color: var(--accent); }

@@ -51,7 +51,12 @@
   </div>
 </div>
 
-<button id="new-beat" hidden>new beat</button>
+<div id="top-bar" hidden>
+  <button id="new-beat">new beat</button>
+  <button id="record-audio" title="record your mic over the beat (use headphones)">record audio</button>
+  <button id="record-video" title="record the screen with your mic over the beat (use headphones)">record video</button>
+  <label class="volume" title="how loud the beat is for you, recordings keep the beat at full level">vol <input id="volume" type="range" min="0" max="1" step="0.01" value="0.8"></label>
+</div>
 
 <script src="gl.js"></script>
 <script src="game.js"></script>
