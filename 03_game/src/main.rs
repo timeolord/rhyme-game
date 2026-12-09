@@ -98,8 +98,13 @@ async fn snapshots(args: &[String], analysis: &Analysis, groups: &[Group], schem
 async fn main() {
     let groups: Vec<Group> = serde_json::from_str(&load_text(RHYMES_FILE).await).expect("rhymes json");
     let default_schemes = load_text(SCHEMES_FILE).await;
-    // a browser's saved schemes win over the defaults, as long as they still parse
-    let mut schemes_text = stored_schemes().filter(|t| !parse_schemes(t).is_empty()).unwrap_or(default_schemes);
+    // the player's own schemes (in a browser) merged over the templates: templates added later still show up, and a
+    // saved scheme with a template's name wins. lines identical to a template are dropped, which also cleans up
+    // stores from before, when the whole list was saved
+    let templates = parse_schemes(&default_schemes);
+    let own: Vec<Scheme> = parse_schemes(&stored_schemes().unwrap_or_default()).into_iter().filter(|s| !templates.contains(s)).collect();
+    let mut own_text = own.iter().fold(String::new(), |t, s| upsert_line(&t, s));
+    let mut schemes_text = own.iter().fold(default_schemes, |t, s| upsert_line(&t, s));
     let mut schemes = parse_schemes(&schemes_text);
     assert!(!schemes.is_empty(), "{SCHEMES_FILE} has no valid schemes");
     warm_fonts();
@@ -124,7 +129,9 @@ async fn main() {
     let mut plan: Plan = Vec::new();
     let mut plan_key: Option<(u64, Scheme, usize)> = None;
     let mut status = String::from("auto grid");
-    let mut scheme: usize = 0;
+    // start on the scheme picked last time, if it still exists
+    let mut scheme: usize = stored_choice().and_then(|n| schemes.iter().position(|s| s.name == n)).unwrap_or(0);
+    let mut chosen = schemes[scheme].name.clone();
     let mut menu_open = false;
     // the scheme editor, open while this is some
     let mut editor: Option<Editor> = None;
@@ -172,10 +179,12 @@ async fn main() {
                 EditorAction::Save => {
                     let saved = Scheme { name: ed.name.trim().to_string(), division: ed.division, bars: ed.bars.clone() };
                     let text = upsert_line(&schemes_text, &saved);
-                    match store_schemes(&text) {
+                    let own = upsert_line(&own_text, &saved);
+                    match store_schemes(&text, &own) {
                         Ok(where_to) => {
                             status = format!("{} {where_to}", saved.name);
                             schemes_text = text;
+                            own_text = own;
                             (schemes, scheme) = upsert(&schemes, saved);
                         }
                         Err(e) => editor = Some(Editor { note: format!("could not save: {e}"), ..ed }),
@@ -250,6 +259,11 @@ async fn main() {
             s.taps.clear();
             s.anchors.clear();
             status = String::from("auto grid");
+        }
+        // remember the scheme whenever the pick changes, by name so it survives the list changing
+        if schemes[scheme].name != chosen {
+            chosen = schemes[scheme].name.clone();
+            store_choice(&chosen);
         }
         // replan only when something the plan depends on changed: new words, another scheme, or a moved start
         let key = (seed, schemes[scheme].clone(), word_bars(&s.grid));

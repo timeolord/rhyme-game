@@ -10,18 +10,30 @@ const MODEL_CACHE = "rhyme-game-model-v1";
 // stamped by 04_web/build_site.fish from the analysis wasm and the model, so stored analyses redo themselves when either changes
 const ANALYSIS_VERSION = "__ANALYSIS_VERSION__";
 const SCHEMES_KEY = "rhyme-game-schemes";
+const CHOICE_KEY = "rhyme-game-scheme";
 const ANALYSIS_RATE = 22050;
 
 const $ = (id) => document.getElementById(id);
 
-// text waiting for the game on numbered channels: 0 a new beat's grid json, 1 saved schemes from this browser
+// text waiting for the game on numbered channels: 0 a new beat's grid json, 1 the player's own saved schemes,
+// 2 the name of the scheme picked last time
 const channels = new Map();
 try {
-  const saved = localStorage.getItem(SCHEMES_KEY);
-  if (saved) channels.set(1, new TextEncoder().encode(saved));
+  [[1, SCHEMES_KEY], [2, CHOICE_KEY]].forEach(([channel, key]) => {
+    const saved = localStorage.getItem(key);
+    if (saved) channels.set(channel, new TextEncoder().encode(saved));
+  });
 } catch (_) {
-  // storage can be blocked, the game then starts from the default schemes
+  // storage can be blocked, the game then starts from the templates
 }
+
+const remember = (key, ptr, len) => {
+  try {
+    localStorage.setItem(key, UTF8ToString(ptr, len));
+  } catch (_) {
+    // blocked storage only means it lasts until the tab closes
+  }
+};
 
 // the beat plays on a loop through web audio; position is what you hear now, so output latency is taken off
 const player = { ctx: null, buffer: null, source: null, startedAt: 0, offset: 0, playing: false };
@@ -90,13 +102,8 @@ miniquad_add_plugin({
       channels.delete(channel);
       new Uint8Array(wasm_memory.buffer, ptr, bytes.length).set(bytes);
     };
-    env.rg_store_schemes = (ptr, len) => {
-      try {
-        localStorage.setItem(SCHEMES_KEY, UTF8ToString(ptr, len));
-      } catch (_) {
-        // blocked storage only means the scheme lasts until the tab closes
-      }
-    };
+    env.rg_store_schemes = (ptr, len) => remember(SCHEMES_KEY, ptr, len);
+    env.rg_store_choice = (ptr, len) => remember(CHOICE_KEY, ptr, len);
   },
 });
 

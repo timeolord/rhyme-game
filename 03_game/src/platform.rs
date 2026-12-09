@@ -50,14 +50,21 @@ mod native {
         None
     }
 
-    // saved schemes live in the schemes file itself
+    // saved schemes live in the schemes file itself, so the whole list is written back
     pub fn stored_schemes() -> Option<String> {
         None
     }
 
-    pub fn store_schemes(text: &str) -> Result<String, String> {
-        std::fs::write(SCHEMES_FILE, text).map(|_| format!("saved to {SCHEMES_FILE}")).map_err(|e| e.to_string())
+    pub fn store_schemes(all: &str, _own: &str) -> Result<String, String> {
+        std::fs::write(SCHEMES_FILE, all).map(|_| format!("saved to {SCHEMES_FILE}")).map_err(|e| e.to_string())
     }
+
+    // the desktop game always starts on the first scheme
+    pub fn stored_choice() -> Option<String> {
+        None
+    }
+
+    pub fn store_choice(_name: &str) {}
 
     pub const CAN_QUIT: bool = true;
 }
@@ -76,6 +83,7 @@ mod web {
         fn rg_message_len(channel: u32) -> i32;
         fn rg_message_take(channel: u32, ptr: *mut u8);
         fn rg_store_schemes(ptr: *const u8, len: usize);
+        fn rg_store_choice(ptr: *const u8, len: usize);
     }
 
     pub const RHYMES_FILE: &str = "rhymes.json";
@@ -117,14 +125,24 @@ mod web {
         take(0).map(|json| (json, Player))
     }
 
-    // channel 1: the schemes text this browser saved last time, if any
+    // channel 1: the schemes this browser's player saved themselves, merged over the templates at startup
     pub fn stored_schemes() -> Option<String> {
         take(1)
     }
 
-    pub fn store_schemes(text: &str) -> Result<String, String> {
-        unsafe { rg_store_schemes(text.as_ptr(), text.len()) };
+    // only the player's own schemes are kept, so templates added to the site later still show up
+    pub fn store_schemes(_all: &str, own: &str) -> Result<String, String> {
+        unsafe { rg_store_schemes(own.as_ptr(), own.len()) };
         Ok(String::from("saved in this browser"))
+    }
+
+    // channel 2: the name of the scheme picked last time
+    pub fn stored_choice() -> Option<String> {
+        take(2)
+    }
+
+    pub fn store_choice(name: &str) {
+        unsafe { rg_store_choice(name.as_ptr(), name.len()) }
     }
 
     pub const CAN_QUIT: bool = false;
