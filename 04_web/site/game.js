@@ -4,6 +4,8 @@
 "use strict";
 
 const MODEL_URL = "beat_this_final0.safetensors";
+// the model's real size; when the server compresses it, content-length is the smaller compressed size instead
+const MODEL_BYTES = 40.8e6;
 const MODEL_CACHE = "rhyme-game-model-v1";
 const SCHEMES_KEY = "rhyme-game-schemes";
 const ANALYSIS_RATE = 22050;
@@ -108,7 +110,7 @@ const fetchModel = async (onProgress) => {
   if (cached) return cached.arrayBuffer();
   const response = await fetch(MODEL_URL);
   if (!response.ok) throw new Error(`model download failed: ${response.status}`);
-  const total = Number(response.headers.get("content-length")) || 40.8e6;
+  const total = response.headers.get("content-encoding") ? MODEL_BYTES : Number(response.headers.get("content-length")) || MODEL_BYTES;
   const reader = response.body.getReader();
   const parts = [];
   let received = 0;
@@ -117,7 +119,7 @@ const fetchModel = async (onProgress) => {
     if (done) break;
     parts.push(value);
     received += value.length;
-    onProgress(received, total);
+    onProgress(received, Math.max(total, received));
   }
   const bytes = new Uint8Array(received);
   parts.reduce((at, p) => (bytes.set(p, at), at + p.length), 0);
