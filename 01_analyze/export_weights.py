@@ -1,5 +1,5 @@
 # writes beat this's weights as half precision safetensors for the rust model, plus a fixture to check it against
-# usage from the workspace root: python 04_web/export_weights.py <checkpoint name> <wav for the fixture> [f32]
+# usage from the workspace root: python 01_analyze/export_weights.py <checkpoint name> <beat file for the fixture> [f32]
 # half precision by default, which halves the download; f32 is there to check the port without rounding in the way
 import sys
 from pathlib import Path
@@ -7,13 +7,12 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 import torch
-import soxr
 from beat_this.inference import Audio2Beats, load_model
 from beat_this.preprocessing import LogMelSpect
 from safetensors.torch import save_file
 
 root = Path(__file__).resolve().parent.parent
-out = root / "04_web" / "output"
+out = root / "01_analyze" / "output"
 
 
 # a batch norm at inference is just a per channel scale and shift, so only those two go out
@@ -48,12 +47,6 @@ def main(checkpoint: str, wav: str, precision: str) -> None:
         p = model(chunk)
     save_file({"spect": chunk.contiguous(), "beat": p["beat"].contiguous(), "downbeat": p["downbeat"].contiguous()}, str(out / "fixture.safetensors"))
     print(f"fixture: spect {tuple(chunk.shape)} from frame {mid}")
-
-    # the whole song at 22050 hz mono, resampled the way beat this does it, to check the full pipeline end to end
-    mono = signal.mean(axis=1) if signal.ndim > 1 else signal
-    audio = torch.from_numpy(soxr.resample(mono.astype(np.float64), sr, 22050).astype(np.float32))
-    save_file({"audio": audio.contiguous()}, str(out / "song.safetensors"))
-    print(f"song: {audio.shape[0] / 22050:.1f}s at 22050 hz")
 
 
 if __name__ == "__main__":

@@ -6,4 +6,5 @@ beats/*
 02_corpus/output/
 __pycache__/
 04_web/output/
-04_web/beat_model/target/
+01_analyze/beat_model/target/
+03_game/output/

@@ -56,7 +56,7 @@ mod native {
 
     pub const RHYMES_FILE: &str = "02_corpus/output/rhymes.json";
     pub const SCHEMES_FILE: &str = "_shared/schemes.txt";
-    const WEIGHTS_FILE: &str = "04_web/output/beat_this_final0.safetensors";
+    const WEIGHTS_FILE: &str = "01_analyze/output/beat_this_final0.safetensors";
     const BEATS_DIR: &str = "beats";
     // beats taken out of the library go here instead of being deleted
     const REMOVED_DIR: &str = "beats/removed";
@@ -254,7 +254,7 @@ mod native {
         let mut known = scan();
         say(Event::Library(known.iter().map(|k| k.entry.clone()).collect()));
         say(Event::Status(String::from("loading the beat tracker"), None));
-        let tracker = match std::fs::read(WEIGHTS_FILE).map_err(|e| format!("{WEIGHTS_FILE}: {e}, see 04_web/CONTEXT.md")).and_then(|w| pollster::block_on(start(&w, allow_gpu))) {
+        let tracker = match std::fs::read(WEIGHTS_FILE).map_err(|e| format!("{WEIGHTS_FILE}: {e}, see 01_analyze/CONTEXT.md")).and_then(|w| pollster::block_on(start(&w, allow_gpu))) {
             Ok(t) => t,
             Err(e) => return say(Event::Failed(format!("could not load the beat tracker: {e}"))),
         };

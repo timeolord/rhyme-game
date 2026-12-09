@@ -6,7 +6,7 @@ if not set -q IN_NIX_SHELL
     exec nix develop $root -c fish --no-config $root/04_web/build_wasm.fish $argv
 end
 set pkg $root/04_web/output/web/pkg
-cd $root/04_web/beat_model
+cd $root/01_analyze/beat_model
 cargo build --quiet --release --target wasm32-unknown-unknown --lib; or exit 1
 rm -rf $pkg
 wasm-bindgen --target web --out-dir $pkg target/wasm32-unknown-unknown/release/beat_model.wasm; or exit 1

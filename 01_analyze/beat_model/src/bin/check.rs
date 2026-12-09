@@ -1,5 +1,5 @@
 // runs the fixture chunk through the burn model and compares against pytorch's logits
-// usage: cargo run --release --bin check -- <weights.safetensors> <fixture.safetensors> <wgpu|flex>
+// usage: cargo run --profile native --bin check -- <weights.safetensors> <fixture.safetensors> <wgpu|flex>
 use beat_model::{load, read_weights};
 use burn::prelude::*;
 use std::time::Instant;

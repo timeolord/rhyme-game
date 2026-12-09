@@ -7,7 +7,7 @@ if not set -q IN_NIX_SHELL
 end
 cd $root
 set web 04_web/output/web
-for need in 02_corpus/output/rhymes.json 04_web/output/beat_this_final0.safetensors
+for need in 02_corpus/output/rhymes.json 01_analyze/output/beat_this_final0.safetensors
     test -e $need; or begin; echo "missing $need, run its stage first"; exit 1; end
 end
 
@@ -23,7 +23,7 @@ cp $miniquad/js/gl.js $web/gl.js
 cp 04_web/site/index.html 04_web/site/style.css 04_web/site/worker.js 04_web/site/game.js 04_web/site/licenses.txt $web/
 cp 02_corpus/output/rhymes.json $web/rhymes.json
 cp _shared/schemes.txt $web/schemes.txt
-cp 04_web/output/beat_this_final0.safetensors $web/beat_this_final0.safetensors
+cp 01_analyze/output/beat_this_final0.safetensors $web/beat_this_final0.safetensors
 for f in $web/*.* $web/pkg/*.wasm
     printf '%8.1f KB  %s\n' (math (stat -c %s $f) / 1000) (path basename $f)
 end

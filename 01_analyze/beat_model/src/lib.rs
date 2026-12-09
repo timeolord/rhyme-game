@@ -5,7 +5,7 @@ pub mod tracker;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
-// weights come from 04_web/export_weights.py: half precision safetensors with every batch norm folded to a scale and shift
+// weights come from 01_analyze/export_weights.py: half precision safetensors with every batch norm folded to a scale and shift
 use burn::prelude::*;
 use burn::tensor::activation::{gelu, sigmoid, softmax};
 use burn::tensor::module::conv2d;

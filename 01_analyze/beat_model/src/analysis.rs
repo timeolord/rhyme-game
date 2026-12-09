@@ -1,5 +1,5 @@
-// the whole beat analysis from 22050 hz mono audio to the grid the game reads, mirroring beat this's inference and
-// 01_analyze/analyze.py step for step: log mel spectrogram, chunked model run, peak picking, then the game's cleanup
+// the whole beat analysis from 22050 hz mono audio to the grid the game reads, mirroring beat this's inference
+// step for step (log mel spectrogram, chunked model run, peak picking), then the game's cleanup of the grid
 use crate::BeatThis;
 use burn::prelude::*;
 use realfft::RealFftPlanner;
@@ -13,7 +13,7 @@ const FPS: f64 = 50.0;
 const CHUNK: usize = 1500;
 const BORDER: usize = 6;
 
-// the same shape as 01_analyze's analysis.json, minus the source name
+// the grid as both builds store it, the desktop adds the file's id, the analysis version and the source name
 #[derive(Serialize, Debug, Clone)]
 pub struct Analysis {
     pub bpm: f64,
@@ -173,7 +173,7 @@ fn track_both(beats: &[f64], negated: &[f64], anchor: f64, period: f64) -> (Vec<
     (backward[1..].iter().rev().map(|x| -x).chain(forward).collect(), a + b)
 }
 
-// the octave fix from analyze.py: the tracker flips octave in half time sections and sometimes slides a 16th off,
+// the octave fix: the tracker flips octave in half time sections and sometimes slides a 16th off,
 // so track out from every 4th detection and keep the grid that agrees with the most detections
 pub fn normalize_beats(beats: &[f64]) -> Vec<f64> {
     if beats.len() < 2 {
