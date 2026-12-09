@@ -7,8 +7,8 @@ use macroquad::prelude::*;
 const SCROLL_SECONDS: f64 = 0.25;
 // upcoming bars shown below the playing one
 const ROWS_AHEAD: usize = 3;
-// the letters the editor offers
-pub const LETTERS: [u8; 4] = [b'A', b'B', b'C', b'D'];
+// the cells the editor offers: rhyme letters, alliteration digits and the free word
+pub const LETTERS: [u8; 7] = [b'A', b'B', b'C', b'D', b'1', b'2', b'?'];
 
 const BG: Color = Color::new(0.07, 0.07, 0.094, 1.0);
 const PANEL: Color = Color::new(0.118, 0.118, 0.157, 1.0);
@@ -23,6 +23,11 @@ pub fn letter_color(letter: u8) -> Color {
         b'D' => PINK,
         b'E' => YELLOW,
         b'F' => VIOLET,
+        b'1' => Color::new(0.3, 0.85, 0.8, 1.0),
+        b'2' => Color::new(1.0, 0.5, 0.42, 1.0),
+        b'3' => Color::new(0.55, 0.65, 1.0, 1.0),
+        b'4' => Color::new(0.85, 0.85, 0.45, 1.0),
+        b'?' => Color::new(0.85, 0.85, 0.85, 1.0),
         _ => GRAY,
     }
 }
@@ -439,15 +444,25 @@ fn split_rect(i: usize) -> Rect {
 }
 
 fn brush_rect(i: usize) -> Rect {
-    Rect::new(grid_x() + i as f32 * 74.0, 350.0, 64.0, 40.0)
+    Rect::new(grid_x() + i as f32 * 60.0, 350.0, 52.0, 40.0)
 }
 
 fn name_rect() -> Rect {
-    Rect::new(grid_x(), 406.0, GRID_W, 36.0)
+    Rect::new(grid_x(), 428.0, GRID_W, 36.0)
 }
 
 fn action_rect(i: usize) -> Rect {
-    Rect::new(grid_x() + i as f32 * 125.0, 458.0, 110.0, 38.0)
+    Rect::new(grid_x() + i as f32 * 125.0, 478.0, 110.0, 38.0)
+}
+
+// what a brush paints, shown under the brushes for the one under the mouse, or else the one picked
+fn brush_hint(b: Option<u8>) -> &'static str {
+    match b.map(crate::scheme::kind) {
+        Some(crate::scheme::Kind::Rhyme) => "A to D rhyme: the same letter rhymes within a block, different letters never share a vowel",
+        Some(crate::scheme::Kind::Alliteration) => "1 and 2 alliterate: the same number starts with the same sound, and the stress is on that first syllable",
+        Some(crate::scheme::Kind::Free) => "? is a free word: any common word that rhymes with nothing, work it into the line",
+        None => "erase: click a cell to clear it, right click clears with any brush",
+    }
 }
 
 // brushes are the letters plus an eraser at the end
@@ -530,6 +545,8 @@ pub fn draw_editor(ed: &Editor, templates: &[Scheme], mouse: Vec2) {
         });
     });
 
+    let hovered = brushes().into_iter().enumerate().find(|(i, _)| brush_rect(*i).contains(mouse)).map_or(ed.brush, |(_, b)| b);
+    fitted(brush_hint(hovered), screen_width() / 2.0, 408.0, 18.0, screen_width() - 40.0, GRAY);
     brushes().into_iter().enumerate().for_each(|(i, b)| {
         let r = brush_rect(i);
         draw_button(r, "", mouse, ed.brush == b);
@@ -548,7 +565,7 @@ pub fn draw_editor(ed: &Editor, templates: &[Scheme], mouse: Vec2) {
     draw_text(&text, n.x + 10.0, n.y + 24.0, 20.0, color);
 
     ["play", "save", "close"].iter().enumerate().for_each(|(i, l)| draw_button(action_rect(i), l, mouse, false));
-    fitted(&ed.note, screen_width() / 2.0, 525.0, 20.0, screen_width() - 40.0, ORANGE);
+    fitted(&ed.note, screen_width() / 2.0, 540.0, 20.0, screen_width() - 40.0, ORANGE);
     help_line("pick a split and a letter, click cells to paint, click again or right click to clear   play uses it now, save keeps it");
     draw_dropdown(templates, ed.template, ed.menu_open, mouse);
 }

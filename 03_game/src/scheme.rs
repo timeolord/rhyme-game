@@ -26,12 +26,28 @@ pub fn remap(bars: &[Bar], from: usize, to: usize) -> Vec<Bar> {
         .collect()
 }
 
-// a capital letter rhymes, '.' or 'X' is an empty cell
+// a capital letter rhymes, a digit 1 to 4 alliterates, '?' is a free word, '.' or 'X' is an empty cell
 fn cell(c: u8) -> Option<Option<u8>> {
     match c {
         b'.' | b'X' => Some(None),
-        b'A'..=b'Z' => Some(Some(c)),
+        b'A'..=b'Z' | b'1'..=b'4' | b'?' => Some(Some(c)),
         _ => None,
+    }
+}
+
+// what a cell asks for: a rhyme, a word with the same starting sound, or any word
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Rhyme,
+    Alliteration,
+    Free,
+}
+
+pub fn kind(c: u8) -> Kind {
+    match c {
+        b'1'..=b'9' => Kind::Alliteration,
+        b'?' => Kind::Free,
+        _ => Kind::Rhyme,
     }
 }
 
@@ -98,10 +114,10 @@ pub struct Word {
     pub stress: usize,
 }
 
-// words that share a sound, as indexes into the word list, most common first. vowel is the stressed vowel, which keeps
-// different letters of a scheme from sounding alike
+// words that share a sound, as indexes into the word list, most common first. sound is the stressed vowel for a rhyme
+// or the first phoneme for alliteration, and keeps different letters of a scheme from sounding alike
 pub struct Group {
-    pub vowel: String,
+    pub sound: String,
     pub words: Vec<usize>,
 }
 
@@ -140,12 +156,54 @@ pub fn rhyme_groups(words: &[Word], mode: Mode) -> Vec<Group> {
         m.entry(k).or_default().push(i);
         m
     });
-    let mut groups: Vec<Group> = by_key.into_iter().filter(|(_, ws)| ws.len() >= 3).map(|((vowel, _), words)| Group { vowel, words }).collect();
+    let mut groups: Vec<Group> = by_key.into_iter().filter(|(_, ws)| ws.len() >= 3).map(|((sound, _), words)| Group { sound, words }).collect();
     groups.sort_by_key(|g| std::cmp::Reverse(g.words.len()));
     groups
 }
 
 pub const MODES: [Mode; 4] = [PERFECT, Mode { slant: true, multi: false }, Mode { slant: false, multi: true }, Mode { slant: true, multi: true }];
+
+// the most common words, like the and that, make dull alliteration and free words, so those pools skip them
+const SKIP_COMMON: usize = 300;
+// free words come from this many of the most common, so they stay familiar
+const FREE_WORDS: usize = 4000;
+
+// words grouped by their first phoneme, only words stressed on the first syllable and starting with a consonant, so the
+// shared sound is the one that lands on the beat
+pub fn onset_groups(words: &[Word]) -> Vec<Group> {
+    let by_sound = words.iter().enumerate().skip(SKIP_COMMON).filter(|(_, w)| w.stress == 0).filter_map(|(i, w)| w.phones.split(' ').next().filter(|p| !is_vowel(p)).map(|p| (p.to_string(), i))).fold(
+        std::collections::BTreeMap::<String, Vec<usize>>::new(),
+        |mut m, (k, i)| {
+            m.entry(k).or_default().push(i);
+            m
+        },
+    );
+    let mut groups: Vec<Group> = by_sound.into_iter().filter(|(_, ws)| ws.len() >= 3).map(|(sound, words)| Group { sound, words }).collect();
+    groups.sort_by_key(|g| std::cmp::Reverse(g.words.len()));
+    groups
+}
+
+// one group of common words for '?' cells
+pub fn free_group(words: &[Word]) -> Group {
+    Group { sound: String::new(), words: (SKIP_COMMON..FREE_WORDS.min(words.len())).collect() }
+}
+
+// every group the planner draws from: rhyme tiers strictest first, alliteration groups, and the free words
+pub struct Pools<'a> {
+    pub rhymes: Vec<&'a [Group]>,
+    pub onsets: &'a [Group],
+    pub free: &'a [Group],
+}
+
+impl<'a> Pools<'a> {
+    fn tiers(&self, k: Kind) -> Vec<&'a [Group]> {
+        match k {
+            Kind::Rhyme => self.rhymes.clone(),
+            Kind::Alliteration => vec![self.onsets],
+            Kind::Free => vec![self.free],
+        }
+    }
+}
 
 // the groups of every mode, built once at startup
 pub fn rhyme_tiers(words: &[Word]) -> Vec<(Mode, Vec<Group>)> {
@@ -206,7 +264,7 @@ impl<'a> Plan<'a> {
 // in the block took (so a and b never rhyme by accident) and that still has enough unused words. then, mark by mark in
 // time order, a word is taken whose syllables before the stress fit between the previous word and the mark; the syllables
 // after the stress follow it, stopping short of the next mark, and no slot ever holds two syllables
-pub fn plan_words<'a>(words: &'a [Word], tiers: &[&[Group]], seed: u64, scheme: &Scheme, bars: usize) -> Plan<'a> {
+pub fn plan_words<'a>(words: &'a [Word], pools: &Pools, seed: u64, scheme: &Scheme, bars: usize) -> Plan<'a> {
     let division = display_division(scheme);
     let slots = BEATS_PER_BAR * division;
     let pattern = remap(&scheme.bars, scheme.division, division);
@@ -235,7 +293,9 @@ pub fn plan_words<'a>(words: &'a [Word], tiers: &[&[Group]], seed: u64, scheme: 
             // left that fits, the next looser tier is tried
             let first = |li: usize, n: usize| (start + li * (1 + step % (n - 1).max(1))) % n.max(1);
             picks = letters.iter().enumerate().fold(Vec::new(), |picked, (li, &l)| {
-                let fits = |g: &&Group| picked.iter().all(|p: &&Group| p.vowel != g.vowel) && unused(g) >= need(l);
+                let tiers = pools.tiers(kind(l));
+                let same_kind: Vec<&Group> = letters.iter().zip(&picked).filter(|(o, _)| kind(**o) == kind(l)).map(|(_, &p)| p).collect();
+                let fits = |g: &&Group| same_kind.iter().all(|p| p.sound != g.sound) && unused(g) >= need(l);
                 let pick = tiers.iter().find_map(|&t| (0..t.len()).map(|j| &t[(first(li, t.len()) + j) % t.len()]).find(fits)).unwrap_or(&tiers[0][first(li, tiers[0].len())]);
                 [picked, vec![pick]].concat()
             });
@@ -244,12 +304,13 @@ pub fn plan_words<'a>(words: &'a [Word], tiers: &[&[Group]], seed: u64, scheme: 
         let g = picks[letters.iter().position(|&x| x == letter).unwrap_or(0)];
         let next_mark = marks.get(i + 1).map_or(plan.cells.len(), |m| m.1);
         let room_before = at.saturating_sub(free_from);
-        // the most common unused words first, starting at a random spot among the first 12 so songs differ
+        // the most common unused words first, starting at a random spot among the first 12 so songs differ; free words
+        // start anywhere in their pool, so they don't all come from the top
         let pool: Vec<usize> = g.words.iter().copied().filter(|w| !used.contains(w)).collect();
         if pool.is_empty() {
             continue;
         }
-        let offset = (mix(seed.wrapping_add(at as u64) ^ letter as u64) as usize) % pool.len().clamp(1, 12);
+        let offset = (mix(seed.wrapping_add(at as u64) ^ letter as u64) as usize) % if kind(letter) == Kind::Free { pool.len() } else { pool.len().clamp(1, 12) };
         let order = pool.iter().cycle().skip(offset).take(pool.len());
         let pick = order.clone().find(|&&w| words[w].stress <= room_before).or_else(|| order.min_by_key(|&&w| words[w].stress)).copied().unwrap_or(pool[0]);
         used.insert(pick);
@@ -274,7 +335,8 @@ mod tests {
     use super::*;
 
     // 60 groups of 12 words over only 6 vowels, so accidental vowel clashes would be common without the rule. word w of
-    // group g has w % 4 syllables before the stress and g % 2 after it, like a rhyme tail every word in a group shares
+    // group g has w % 4 syllables before the stress and g % 2 after it, like a rhyme tail every word in a group shares,
+    // and starts on one of 5 consonants, so the words stressed on their first syllable make alliteration groups
     const VOWELS: [&str; 6] = ["AA", "EY", "IY", "OW", "UW", "AY"];
 
     const CONSONANTS: [&str; 10] = ["B", "D", "F", "G", "K", "L", "M", "N", "P", "S"];
@@ -283,7 +345,7 @@ mod tests {
         (0..60)
             .flat_map(|g| (0..12).map(move |w| (g, w)))
             .map(|(g, w)| {
-                let phones = ["T".to_string()].into_iter().chain((0..w % 4).map(|_| "AH0".to_string())).chain([format!("{}1", VOWELS[g % VOWELS.len()]), CONSONANTS[g / VOWELS.len()].to_string()]).chain((0..g % 2).map(|_| "AH0".to_string()));
+                let phones = [CONSONANTS[(g + w) % 5].to_string()].into_iter().chain((0..w % 4).map(|_| "AH0".to_string())).chain([format!("{}1", VOWELS[g % VOWELS.len()]), CONSONANTS[g / VOWELS.len()].to_string()]).chain((0..g % 2).map(|_| "AH0".to_string()));
                 Word { word: format!("{g}_{w}"), phones: phones.collect::<Vec<_>>().join(" "), syllables: (0..w % 4 + 1 + g % 2).map(|k| format!("{g}_{w}_{k}")).collect(), stress: w % 4 }
             })
             .collect()
@@ -293,13 +355,26 @@ mod tests {
         text.split('_').next().unwrap().parse().unwrap()
     }
 
-    // every mark of every bar holds a stressed syllable of its letter; within each block the same letter shares a group,
-    // different letters never share a group or a stressed vowel; no word repeats; and each word's syllables that made it
-    // onto the timeline are in order
-    fn holds_for(scheme: &Scheme, seed: u64, bars: usize) -> bool {
+    // a syllable's name is g_w_k, and word w of group g starts on consonant (g + w) % 5
+    fn onset_of(text: &str) -> usize {
+        text.split('_').take(2).map(|n| n.parse::<usize>().unwrap()).sum::<usize>() % 5
+    }
+
+    fn plan_fake(scheme: &Scheme, seed: u64, bars: usize, check: impl Fn(&[Word], &Plan) -> bool) -> bool {
         let words = fake_words();
-        let groups = rhyme_groups(&words, PERFECT);
-        let plan = plan_words(&words, &[&groups], seed, scheme, bars);
+        let (rhymes, onsets, free) = (rhyme_groups(&words, PERFECT), onset_groups(&words), [free_group(&words)]);
+        let plan = plan_words(&words, &Pools { rhymes: vec![&rhymes], onsets: &onsets, free: &free }, seed, scheme, bars);
+        check(&words, &plan)
+    }
+
+    // every mark of every bar holds a stressed syllable of its letter; within each block the same letter shares a group,
+    // different letters never share a group or a stressed vowel, the same digit shares a first sound and different
+    // digits never do; no word repeats; and each word's syllables that made it onto the timeline are in order
+    fn holds_for(scheme: &Scheme, seed: u64, bars: usize) -> bool {
+        plan_fake(scheme, seed, bars, |_, plan| holds_in(plan, scheme, bars))
+    }
+
+    fn holds_in(plan: &Plan, scheme: &Scheme, bars: usize) -> bool {
         let d = display_division(scheme);
         let slots = BEATS_PER_BAR * d;
         let pattern = remap(&scheme.bars, scheme.division, d);
@@ -310,12 +385,14 @@ mod tests {
             (Some(_), None) => false,
             (None, syl) => syl.is_none_or(|x| !x.stressed),
         }));
-        let p = &plan;
+        let p = plan;
         let blocks_ok = (0..bars.div_ceil(len)).all(|block| {
             let stressed: Vec<Syllable> = (block * len..((block + 1) * len).min(bars)).flat_map(|b| (0..slots).filter_map(move |s| p.at(b as isize, s))).filter(|x| x.stressed).collect();
-            stressed.iter().all(|a| stressed.iter().all(|b| match a.letter == b.letter {
-                true => group_of(a.text) == group_of(b.text),
-                false => group_of(a.text) != group_of(b.text) && group_of(a.text) % VOWELS.len() != group_of(b.text) % VOWELS.len(),
+            stressed.iter().all(|a| stressed.iter().all(|b| match (kind(a.letter), kind(b.letter), a.letter == b.letter) {
+                (Kind::Rhyme, Kind::Rhyme, true) => group_of(a.text) == group_of(b.text),
+                (Kind::Rhyme, Kind::Rhyme, false) => group_of(a.text) != group_of(b.text) && group_of(a.text) % VOWELS.len() != group_of(b.text) % VOWELS.len(),
+                (Kind::Alliteration, Kind::Alliteration, same) => (onset_of(a.text) == onset_of(b.text)) == same,
+                _ => true,
             }))
         });
         let in_order = (0..plan.words.len()).all(|w| {
@@ -346,15 +423,21 @@ mod tests {
     }
 
     #[test]
+    fn alliteration_and_free_words_hold() {
+        let (division, bars) = parse_pattern("1.?A/1..A/2.2B/?..B").unwrap();
+        let s = Scheme { name: String::new(), division, bars };
+        assert!((0..100u64).all(|seed| holds_for(&s, mix(seed), 16)));
+        // alliteration words are stressed on their first syllable, so nothing leads in before the mark
+        assert!(plan_fake(&s, 3, 16, |_, plan| (0..16).all(|b| plan.at(b, 0).is_some_and(|x| x.stressed && kind(x.letter) == Kind::Alliteration) || b % 4 > 1)));
+    }
+
+    #[test]
     fn quarter_schemes_show_in_eighths_with_lead_in_syllables() {
         let (division, bars) = parse_pattern("AABB").unwrap();
         let s = Scheme { name: String::new(), division, bars };
         assert_eq!(display_division(&s), 2);
-        let words = fake_words();
-        let plan = plan_words(&words, &[&rhyme_groups(&words, PERFECT)], 7, &s, 8);
         // the mark is beat 4, slot 6 of 8; some word in 8 bars has syllables before its stress in slots 4 and 5
-        assert!((0..8).all(|b| plan.at(b, 6).is_some_and(|x| x.stressed)));
-        assert!((0..8).any(|b| plan.at(b, 5).is_some_and(|x| !x.stressed)));
+        assert!(plan_fake(&s, 7, 8, |_, plan| (0..8).all(|b| plan.at(b, 6).is_some_and(|x| x.stressed)) && (0..8).any(|b| plan.at(b, 5).is_some_and(|x| !x.stressed))));
     }
 
     #[test]
@@ -406,7 +489,8 @@ mod tests {
         let modes = [false, true].into_iter().flat_map(|slant| [false, true].map(|multi| Mode { slant, multi }));
         modes.for_each(|mode| {
         let all = rhyme_tiers(&words);
-        let groups = tiers_for(&all, mode);
+        let (onsets, free) = (onset_groups(&words), [free_group(&words)]);
+        let groups = Pools { rhymes: tiers_for(&all, mode), onsets: &onsets, free: &free };
         let bad: Vec<&str> = schemes.iter().filter(|s| !(0..20u64).all(|seed| {
             let plan = plan_words(&words, &groups, mix(seed), s, 120);
             let d = display_division(s);

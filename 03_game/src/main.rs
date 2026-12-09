@@ -20,8 +20,8 @@ fn word_bars(g: &Grid) -> usize {
     g.downbeats.len().saturating_sub(start_bar(g))
 }
 
-fn plan_for<'a>(words: &'a [Word], tiers: &[&[Group]], seed: u64, scheme: &Scheme, g: &Grid) -> Plan<'a> {
-    plan_words(words, tiers, seed, scheme, word_bars(g))
+fn plan_for<'a>(words: &'a [Word], pools: &Pools, seed: u64, scheme: &Scheme, g: &Grid) -> Plan<'a> {
+    plan_words(words, pools, seed, scheme, word_bars(g))
 }
 
 async fn load_text(path: &str) -> String {
@@ -51,12 +51,12 @@ fn new_session(a: &Analysis, player: Player) -> Session {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn snapshots(args: &[String], analysis: &Analysis, words: &[Word], groups: &[&[Group]], schemes: &[Scheme]) {
+async fn snapshots(args: &[String], analysis: &Analysis, words: &[Word], groups: &Pools<'_>, schemes: &[Scheme]) {
     let out = args.get(3).expect("--snap needs an output dir");
         let grid = grid_from_analysis(&analysis);
         let times: Vec<f64> = args[4..].iter().map(|t| t.parse::<f64>().expect("snapshot times are seconds")).collect();
         let first = times.first().copied().unwrap_or(0.0);
-        let (division, bars) = parse_pattern("A..A..B..A../..C..B..C.../D.D.D.....A./AB.CD.......").unwrap();
+        let (division, bars) = parse_pattern("A..1..B..A../..C..B..?.../1.D.D.....A./AB.CD...2..2").unwrap();
         let inner = Scheme { name: String::from("triplets"), division, bars };
         let away = vec2(-1.0, -1.0);
         for t in &times {
@@ -100,6 +100,8 @@ fn window_conf() -> Conf {
 async fn main() {
     let words: Vec<Word> = serde_json::from_str(&load_text(RHYMES_FILE).await).expect("rhymes json");
     let all_groups = rhyme_tiers(&words);
+    let (onsets, free) = (onset_groups(&words), [free_group(&words)]);
+    let pools = |mode: Mode| Pools { rhymes: tiers_for(&all_groups, mode), onsets: &onsets, free: &free };
     let default_schemes = load_text(SCHEMES_FILE).await;
     // the player's own schemes (in a browser) merged over the templates: templates added later still show up, and a
     // saved scheme with a template's name wins. lines identical to a template are dropped, which also cleans up
@@ -119,7 +121,7 @@ async fn main() {
         // snapshot mode: draw the frame at each given song time to a png, no audio, fixed words, then exit
         if args.get(2).is_some_and(|a| a == "--snap") {
             let analysis: Analysis = serde_json::from_str(&load_text(&format!("01_analyze/output/{}/analysis.json", args[1])).await).expect("analysis json");
-            snapshots(&args, &analysis, &words, &tiers_for(&all_groups, PERFECT), &schemes).await;
+            snapshots(&args, &analysis, &words, &pools(PERFECT), &schemes).await;
             return;
         }
         args.get(1).filter(|a| !a.starts_with("--")).cloned()
@@ -351,7 +353,7 @@ async fn main() {
         // replan only when something the plan depends on changed: new words, another scheme, or a moved start
         let key = (seed, schemes[scheme].clone(), word_bars(&s.grid), mode);
         if plan_key.as_ref() != Some(&key) {
-            plan = plan_for(&words, &tiers_for(&all_groups, mode), seed, &schemes[scheme], &s.grid);
+            plan = plan_for(&words, &pools(mode), seed, &schemes[scheme], &s.grid);
             plan_key = Some(key);
         }
         // hovering a button explains it in the status line
