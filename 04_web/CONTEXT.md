@@ -1,13 +1,13 @@
 # 04_web - the game in the browser
 
-One job: run the whole thing at www.melkyway.ca/rhyme-game, a static page in the GitHub Pages site at `~/website`, with beat analysis done in the visitor's browser so uploads never leave their machine.
+One job: run the whole thing at www.melkyway.ca/rhyme-game, with beat analysis done in the visitor's browser so uploads never leave their machine. It is served by GitHub Pages from this repo's `gh-pages` branch: project pages share the user site's custom domain, so `~/website` needs no changes.
 
 ## Plan
 1. Spike, done: export Beat This to onnx and check it against pytorch. Result below.
 2. Analysis on wgpu, done natively: `beat_model/` is beat this rebuilt on burn (`src/lib.rs`) plus the whole pipeline after it (`src/analysis.rs`: log mel with realfft, chunked model run, peak picking, then the octave fix, downbeat smoothing, bpm fit and start detection from `../01_analyze/analyze.py`). It runs on wgpu, with burn's flex cpu backend as the fallback for browsers without WebGPU. The full model downloads once during setup as `beat_this_final0.safetensors` (40.8 MB, half precision).
 2b. Analysis as wasm, done: `04_web/build_wasm.fish` builds `beat_model` (`src/web.rs`: `init(weights)` then `analyze(audio, progress)`) into `output/web/pkg`. It is meant for a web worker; the page decodes and resamples the upload to 22050 hz mono with the Web Audio API and hands the samples over.
 3. Game and page, done: `../03_game` builds for `wasm32-unknown-unknown` with macroquad's `gl.js` loader. `src/platform.rs` swaps kira and files for functions the page provides: audio position, pause, resume and seek, two text channels (0 a new beat's grid json, 1 saved schemes), and saving schemes to browser storage. The page is `site/`: `game.js` plays the beat with web audio (position minus output latency), downloads the model once into the browser cache, decodes and resamples the beat, and runs the analysis in `worker.js`.
-4. Publish: copy the build into `~/website` under `rhyme-game/` and link it from the projects page.
+4. Publish: `04_web/deploy.fish` builds the site and commits it to the `gh-pages` branch through a temporary worktree, `--push` sends it to GitHub. Pages has to be pointed at `gh-pages` once in the repo settings.
 
 ## Inputs
 - Working (this run): a decoded beat, `../01_analyze/output/<name>/audio.wav` for checking
