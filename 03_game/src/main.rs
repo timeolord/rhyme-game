@@ -90,7 +90,13 @@ async fn snapshots(args: &[String], analysis: &Analysis, groups: &[Group], schem
         }
 }
 
-#[macroquad::main("rhyme game")]
+// drawn at the screen's real pixel density on both builds; without it the browser stretches a css pixel sized canvas
+// on high dpi screens and everything goes blurry. layout stays in logical pixels either way
+fn window_conf() -> Conf {
+    Conf { window_title: String::from("rhyme game"), high_dpi: true, ..Default::default() }
+}
+
+#[macroquad::main(window_conf)]
 async fn main() {
     let groups: Vec<Group> = serde_json::from_str(&load_text(RHYMES_FILE).await).expect("rhymes json");
     let default_schemes = load_text(SCHEMES_FILE).await;
