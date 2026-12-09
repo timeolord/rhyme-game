@@ -2,9 +2,10 @@
 :root { --bg: #121218; --panel: #1e1e28; --edge: #464656; --text: #d8d8e0; --dim: #8a8a96; --accent: #ffa000; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font-family: ui-monospace, "JetBrains Mono", Menlo, monospace; }
 canvas { display: block; width: 100vw; height: 100vh; outline: none; }
-#setup { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--bg); overflow-y: auto; padding: 16px; box-sizing: border-box; }
+#setup { position: fixed; inset: 0; display: flex; background: var(--bg); overflow-y: auto; padding: 16px; box-sizing: border-box; }
 #setup[hidden] { display: none; }
-.panel { width: min(560px, 100%); }
+/* auto margins center the panel when it fits and let it scroll from the top when it does not */
+.panel { width: min(560px, 100%); margin: auto; }
 h1 { font-size: 28px; font-weight: normal; margin: 0 0 8px; }
 h2 { font-size: 16px; font-weight: normal; color: var(--accent); margin: 0 0 8px; }
 section { margin: 24px 0; }
@@ -22,3 +23,6 @@ progress::-moz-progress-bar { background: var(--accent); }
 #new-beat { position: fixed; top: 14px; left: 14px; background: var(--panel); color: var(--text); border: 1px solid var(--edge); font: inherit; padding: 6px 12px; cursor: pointer; }
 #new-beat:hover { border-color: var(--accent); }
 #new-beat[hidden] { display: none; }
+.credits { margin-top: 32px; }
+.credits a { color: var(--dim); }
+.credits a:hover { color: var(--accent); }

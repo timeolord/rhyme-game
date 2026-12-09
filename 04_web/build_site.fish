@@ -20,7 +20,7 @@ wasm-opt -O3 --strip-debug --enable-bulk-memory --enable-nontrapping-float-to-in
 set miniquad (cargo metadata --format-version 1 --manifest-path 03_game/Cargo.toml | python3 -I -c 'import json,sys,os; print(next(os.path.dirname(p["manifest_path"]) for p in json.load(sys.stdin)["packages"] if p["name"] == "miniquad"))')
 cp $miniquad/js/gl.js $web/gl.js
 
-cp 04_web/site/index.html 04_web/site/style.css 04_web/site/game.js 04_web/site/worker.js $web/
+cp 04_web/site/index.html 04_web/site/style.css 04_web/site/game.js 04_web/site/worker.js 04_web/site/licenses.txt $web/
 cp 02_corpus/output/rhymes.json $web/rhymes.json
 cp _shared/schemes.txt $web/schemes.txt
 cp 04_web/output/beat_this_final0.safetensors $web/beat_this_final0.safetensors
