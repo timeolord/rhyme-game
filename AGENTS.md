@@ -8,7 +8,7 @@ A quick and dirty freestyle game: drop in your own beat, get a beat grid from it
 |---|---|
 | `beats/` | input shelf: the owner's beat files, any common audio format |
 | `01_analyze/` | the beat tracker both builds share: a rust crate that decodes a beat and finds its grid, plus the weights export |
-| `02_corpus/` | rhyme groups from cmudict, filtered by word frequency |
+| `02_corpus/` | common words from cmudict with phonemes and syllables, which the game groups into rhymes |
 | `03_game/` | the rust game, desktop and browser: beat menu, playback, words on the grid |
 | `04_web/` | the page that hosts the game at melkyway.ca/rhyme-game, only what the browser forces to differ |
 | `_shared/` | factory: how words map onto bars |

@@ -20,8 +20,8 @@ fn word_bars(g: &Grid) -> usize {
     g.downbeats.len().saturating_sub(start_bar(g))
 }
 
-fn plan_for<'a>(groups: &'a [Group], seed: u64, scheme: &Scheme, g: &Grid) -> Plan<'a> {
-    plan_words(groups, seed, scheme, word_bars(g))
+fn plan_for<'a>(words: &'a [Word], groups: &[Group], seed: u64, scheme: &Scheme, g: &Grid) -> Plan<'a> {
+    plan_words(words, groups, seed, scheme, word_bars(g))
 }
 
 async fn load_text(path: &str) -> String {
@@ -51,7 +51,7 @@ fn new_session(a: &Analysis, player: Player) -> Session {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn snapshots(args: &[String], analysis: &Analysis, groups: &[Group], schemes: &[Scheme]) {
+async fn snapshots(args: &[String], analysis: &Analysis, words: &[Word], groups: &[Group], schemes: &[Scheme]) {
     let out = args.get(3).expect("--snap needs an output dir");
         let grid = grid_from_analysis(&analysis);
         let times: Vec<f64> = args[4..].iter().map(|t| t.parse::<f64>().expect("snapshot times are seconds")).collect();
@@ -60,7 +60,7 @@ async fn snapshots(args: &[String], analysis: &Analysis, groups: &[Group], schem
         let inner = Scheme { name: String::from("triplets"), division, bars };
         let away = vec2(-1.0, -1.0);
         for t in &times {
-            draw_frame(&grid, &plan_for(&groups, 1, &schemes[0], &grid), &schemes[0], *t, "snapshot");
+            draw_frame(&grid, &plan_for(words, groups, 1, &schemes[0], &grid), &schemes[0], *t, "snapshot");
             draw_seek_bar(&seek_bar(), &grid, *t, analysis.duration, false);
             draw_controls(true, false, away);
             draw_button_bar(&schemes, 0, false, away);
@@ -70,7 +70,7 @@ async fn snapshots(args: &[String], analysis: &Analysis, groups: &[Group], schem
         }
         let shots: [(&str, Box<dyn Fn()>); 3] = [
             ("menu", Box::new(|| {
-                draw_frame(&grid, &plan_for(&groups, 1, &schemes[0], &grid), &schemes[0], first, "snapshot");
+                draw_frame(&grid, &plan_for(words, groups, 1, &schemes[0], &grid), &schemes[0], first, "snapshot");
                 draw_seek_bar(&seek_bar(), &grid, first, analysis.duration, false);
                 draw_button_bar(&schemes, 0, true, dropdown_item(1).center());
             })),
@@ -79,7 +79,7 @@ async fn snapshots(args: &[String], analysis: &Analysis, groups: &[Group], schem
                 draw_editor(&ed, &schemes, vec2(-1.0, -1.0));
             })),
             ("inner", Box::new(|| {
-                draw_frame(&grid, &plan_for(&groups, 1, &inner, &grid), &inner, first, "snapshot");
+                draw_frame(&grid, &plan_for(words, groups, 1, &inner, &grid), &inner, first, "snapshot");
                 draw_seek_bar(&seek_bar(), &grid, first, analysis.duration, false);
             })),
         ];
@@ -98,7 +98,8 @@ fn window_conf() -> Conf {
 
 #[macroquad::main(window_conf)]
 async fn main() {
-    let groups: Vec<Group> = serde_json::from_str(&load_text(RHYMES_FILE).await).expect("rhymes json");
+    let words: Vec<Word> = serde_json::from_str(&load_text(RHYMES_FILE).await).expect("rhymes json");
+    let groups = rhyme_groups(&words, PERFECT);
     let default_schemes = load_text(SCHEMES_FILE).await;
     // the player's own schemes (in a browser) merged over the templates: templates added later still show up, and a
     // saved scheme with a template's name wins. lines identical to a template are dropped, which also cleans up
@@ -118,7 +119,7 @@ async fn main() {
         // snapshot mode: draw the frame at each given song time to a png, no audio, fixed words, then exit
         if args.get(2).is_some_and(|a| a == "--snap") {
             let analysis: Analysis = serde_json::from_str(&load_text(&format!("01_analyze/output/{}/analysis.json", args[1])).await).expect("analysis json");
-            snapshots(&args, &analysis, &groups, &schemes).await;
+            snapshots(&args, &analysis, &words, &groups, &schemes).await;
             return;
         }
         args.get(1).filter(|a| !a.starts_with("--")).cloned()
@@ -344,7 +345,7 @@ async fn main() {
         // replan only when something the plan depends on changed: new words, another scheme, or a moved start
         let key = (seed, schemes[scheme].clone(), word_bars(&s.grid));
         if plan_key.as_ref() != Some(&key) {
-            plan = plan_for(&groups, seed, &schemes[scheme], &s.grid);
+            plan = plan_for(&words, &groups, seed, &schemes[scheme], &s.grid);
             plan_key = Some(key);
         }
         // hovering a button explains it in the status line
