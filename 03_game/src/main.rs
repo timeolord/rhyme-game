@@ -161,7 +161,8 @@ async fn main() {
                         player.set_volume(volume);
                         session = Some(new_session(&a, player));
                         plan_key = None;
-                        status = String::from("auto grid");
+                        let problems = grid_problems(&a);
+                        status = if problems.is_empty() { String::from("auto grid") } else { format!("check the grid, {}, fix it with tap", problems.join(", ")) };
                         (menu, menu_progress) = (false, None);
                         menu_status = format!("playing {}", library.iter().find(|e| Some(&e.id) == current.as_ref()).map_or("", |e| e.name.as_str()));
                     }

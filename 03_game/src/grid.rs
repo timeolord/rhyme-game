@@ -20,6 +20,24 @@ pub struct Grid {
     pub start: f64,
 }
 
+// what looks wrong about a fresh grid, so the player knows to fix it with taps: the tempo out of the 60 to 200 bpm
+// range rap lives in, or too few beats or bars to play over
+pub fn grid_problems(a: &Analysis) -> Vec<String> {
+    let bpm = match (a.beats.first(), a.beats.last()) {
+        (Some(f), Some(l)) if a.beats.len() > 1 && l > f => 60.0 * (a.beats.len() - 1) as f64 / (l - f),
+        _ => 0.0,
+    };
+    [
+        ((60.0..=200.0).contains(&bpm), format!("{bpm:.0} bpm is out of range")),
+        (a.beats.len() >= 16, String::from("fewer than 16 beats")),
+        (a.downbeats.len() >= 4, String::from("fewer than 4 bars")),
+    ]
+    .into_iter()
+    .filter(|(ok, _)| !ok)
+    .map(|(_, p)| p)
+    .collect()
+}
+
 pub fn grid_from_analysis(a: &Analysis) -> Grid {
     Grid { beats: a.beats.clone(), downbeats: a.downbeats.clone(), start: a.start }
 }
@@ -124,6 +142,14 @@ mod tests {
     fn even_grid(n: usize) -> Grid {
         let beats: Vec<f64> = (0..n).map(|i| i as f64 * 0.5).collect();
         Grid { downbeats: beats.iter().step_by(4).copied().collect(), beats, start: 0.0 }
+    }
+
+    #[test]
+    fn grid_problems_flag_odd_grids() {
+        let a = |n: usize, step: f64| Analysis { start: 0.0, duration: 60.0, beats: (0..n).map(|i| i as f64 * step).collect(), downbeats: (0..n).step_by(4).map(|i| i as f64 * step).collect() };
+        assert!(grid_problems(&a(64, 0.5)).is_empty());
+        assert_eq!(grid_problems(&a(64, 0.2)), vec![String::from("300 bpm is out of range")]);
+        assert_eq!(grid_problems(&a(8, 0.5)).len(), 2);
     }
 
     #[test]
