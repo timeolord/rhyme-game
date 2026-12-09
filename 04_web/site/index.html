@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rhyme game</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="glcanvas" tabindex="1"></canvas>
+
+<div id="setup">
+  <div class="panel">
+    <h1>rhyme game</h1>
+    <p class="lead">freestyle over your own beat. pick an instrumental, it gets analyzed right here in your browser, then rhyme words scroll past on the beat.</p>
+
+    <section>
+      <h2>1. the beat tracker</h2>
+      <p id="model-status">getting ready</p>
+      <progress id="model-progress" max="1" value="0"></progress>
+      <p class="note">the neural network that finds beats is about 41 MB. it downloads once and stays cached in this browser.</p>
+    </section>
+
+    <section>
+      <h2>2. your beat</h2>
+      <label id="drop" class="drop">
+        <input id="file" type="file" accept="audio/*">
+        <span id="drop-text">choose an audio file, or drop one here</span>
+      </label>
+      <p class="note">nothing is uploaded anywhere, the file never leaves your computer.</p>
+    </section>
+
+    <section id="analysis" hidden>
+      <h2>3. finding the beat</h2>
+      <p id="analysis-status"></p>
+      <progress id="analysis-progress" max="1" value="0"></progress>
+    </section>
+
+    <p id="error" class="error" hidden></p>
+  </div>
+</div>
+
+<button id="new-beat" hidden>new beat</button>
+
+<script src="gl.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
