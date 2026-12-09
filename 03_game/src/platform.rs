@@ -12,6 +12,7 @@ use serde::Deserialize;
 pub const SCHEMES_KEY: &str = "rhyme-game-schemes";
 pub const CHOICE_KEY: &str = "rhyme-game-scheme";
 pub const VOLUME_KEY: &str = "rhyme-game-volume";
+pub const MODE_KEY: &str = "rhyme-game-mode";
 
 // a beat in the library; duration is unknown until it has been analyzed once
 #[derive(Clone, Debug, Deserialize)]

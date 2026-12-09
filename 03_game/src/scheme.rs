@@ -145,6 +145,21 @@ pub fn rhyme_groups(words: &[Word], mode: Mode) -> Vec<Group> {
     groups
 }
 
+pub const MODES: [Mode; 4] = [PERFECT, Mode { slant: true, multi: false }, Mode { slant: false, multi: true }, Mode { slant: true, multi: true }];
+
+// the groups of every mode, built once at startup
+pub fn rhyme_tiers(words: &[Word]) -> Vec<(Mode, Vec<Group>)> {
+    MODES.iter().map(|&m| (m, rhyme_groups(words, m))).collect()
+}
+
+// the mode's groups first, then looser ones for when a long song or a dense scheme uses up the strict ones: slant
+// keeps a multisyllable rhyme going on its vowels, and plain slant is the last resort, as it has the most words
+pub fn tiers_for(all: &[(Mode, Vec<Group>)], mode: Mode) -> Vec<&[Group]> {
+    let order = [mode, Mode { slant: true, ..mode }, Mode { slant: true, multi: false }];
+    let order: Vec<Mode> = order.iter().enumerate().filter(|(i, m)| !order[..*i].contains(m)).map(|(_, &m)| m).collect();
+    order.iter().filter_map(|m| all.iter().find(|(o, _)| o == m).map(|(_, g)| g.as_slice())).collect()
+}
+
 pub fn mix(x: u64) -> u64 {
     let x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
     let x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
@@ -191,7 +206,7 @@ impl<'a> Plan<'a> {
 // in the block took (so a and b never rhyme by accident) and that still has enough unused words. then, mark by mark in
 // time order, a word is taken whose syllables before the stress fit between the previous word and the mark; the syllables
 // after the stress follow it, stopping short of the next mark, and no slot ever holds two syllables
-pub fn plan_words<'a>(words: &'a [Word], groups: &[Group], seed: u64, scheme: &Scheme, bars: usize) -> Plan<'a> {
+pub fn plan_words<'a>(words: &'a [Word], tiers: &[&[Group]], seed: u64, scheme: &Scheme, bars: usize) -> Plan<'a> {
     let division = display_division(scheme);
     let slots = BEATS_PER_BAR * division;
     let pattern = remap(&scheme.bars, scheme.division, division);
@@ -201,7 +216,6 @@ pub fn plan_words<'a>(words: &'a [Word], groups: &[Group], seed: u64, scheme: &S
     letters.sort();
     letters.dedup();
     let need = |l: u8| cells.iter().filter(|c| c.2 == l).count();
-    let n = groups.len();
     // marks on the song's timeline, as slot indexes counted from the start of the bar before the words
     let marks: Vec<(usize, usize, u8)> = (0..bars)
         .flat_map(|bar| cells.iter().filter(move |c| c.0 == bar % len).map(move |c| (bar / len, (bar + 1) * slots + c.1, c.2)))
@@ -209,24 +223,25 @@ pub fn plan_words<'a>(words: &'a [Word], groups: &[Group], seed: u64, scheme: &S
 
     let mut plan = Plan { division, cells: vec![None; (bars + 1) * slots], words: Vec::new() };
     let mut used = std::collections::HashSet::<usize>::new();
-    let mut picks: Vec<usize> = Vec::new();
+    let mut picks: Vec<&Group> = Vec::new();
     let mut picked_block = usize::MAX;
     // the first slot a new word may use, right after the last syllable placed
     let mut free_from = 0usize;
     for (i, &(block, at, letter)) in marks.iter().enumerate() {
         if block != picked_block {
-            let unused = |g: usize| groups[g].words.iter().filter(|w| !used.contains(w)).count();
-            let start = (mix(seed ^ block as u64) % n as u64) as usize;
-            let step = 1 + (mix(seed ^ block as u64 ^ 0x9e3779b97f4a7c15) % (n as u64 - 1)) as usize;
+            let unused = |g: &Group| g.words.iter().filter(|w| !used.contains(w)).count();
+            let (start, step) = (mix(seed ^ block as u64) as usize, mix(seed ^ block as u64 ^ 0x9e3779b97f4a7c15) as usize);
+            // a letter's first choice is spread over the tier so letters start far apart, and when the tier has nothing
+            // left that fits, the next looser tier is tried
+            let first = |li: usize, n: usize| (start + li * (1 + step % (n - 1).max(1))) % n.max(1);
             picks = letters.iter().enumerate().fold(Vec::new(), |picked, (li, &l)| {
-                let fits = |g: &usize| picked.iter().all(|&p: &usize| groups[p].vowel != groups[*g].vowel) && unused(*g) >= need(l);
-                let first = (start + li * step) % n;
-                let pick = (0..n).map(|j| (first + j) % n).find(fits).unwrap_or(first);
+                let fits = |g: &&Group| picked.iter().all(|p: &&Group| p.vowel != g.vowel) && unused(g) >= need(l);
+                let pick = tiers.iter().find_map(|&t| (0..t.len()).map(|j| &t[(first(li, t.len()) + j) % t.len()]).find(fits)).unwrap_or(&tiers[0][first(li, tiers[0].len())]);
                 [picked, vec![pick]].concat()
             });
             picked_block = block;
         }
-        let g = &groups[picks[letters.iter().position(|&x| x == letter).unwrap_or(0)]];
+        let g = picks[letters.iter().position(|&x| x == letter).unwrap_or(0)];
         let next_mark = marks.get(i + 1).map_or(plan.cells.len(), |m| m.1);
         let room_before = at.saturating_sub(free_from);
         // the most common unused words first, starting at a random spot among the first 12 so songs differ
@@ -284,7 +299,7 @@ mod tests {
     fn holds_for(scheme: &Scheme, seed: u64, bars: usize) -> bool {
         let words = fake_words();
         let groups = rhyme_groups(&words, PERFECT);
-        let plan = plan_words(&words, &groups, seed, scheme, bars);
+        let plan = plan_words(&words, &[&groups], seed, scheme, bars);
         let d = display_division(scheme);
         let slots = BEATS_PER_BAR * d;
         let pattern = remap(&scheme.bars, scheme.division, d);
@@ -336,7 +351,7 @@ mod tests {
         let s = Scheme { name: String::new(), division, bars };
         assert_eq!(display_division(&s), 2);
         let words = fake_words();
-        let plan = plan_words(&words, &rhyme_groups(&words, PERFECT), 7, &s, 8);
+        let plan = plan_words(&words, &[&rhyme_groups(&words, PERFECT)], 7, &s, 8);
         // the mark is beat 4, slot 6 of 8; some word in 8 bars has syllables before its stress in slots 4 and 5
         assert!((0..8).all(|b| plan.at(b, 6).is_some_and(|x| x.stressed)));
         assert!((0..8).any(|b| plan.at(b, 5).is_some_and(|x| !x.stressed)));
@@ -387,14 +402,19 @@ mod tests {
     #[ignore]
     fn real_corpus_never_repeats_over_a_long_song() {
         let words: Vec<Word> = serde_json::from_str(&std::fs::read_to_string("../02_corpus/output/rhymes.json").unwrap()).unwrap();
-        let groups = rhyme_groups(&words, PERFECT);
         let schemes = parse_schemes(include_str!("../../_shared/schemes.txt"));
-        assert!(schemes.iter().all(|s| (0..20u64).all(|seed| {
+        let modes = [false, true].into_iter().flat_map(|slant| [false, true].map(|multi| Mode { slant, multi }));
+        modes.for_each(|mode| {
+        let all = rhyme_tiers(&words);
+        let groups = tiers_for(&all, mode);
+        let bad: Vec<&str> = schemes.iter().filter(|s| !(0..20u64).all(|seed| {
             let plan = plan_words(&words, &groups, mix(seed), s, 120);
             let d = display_division(s);
             let pattern = remap(&s.bars, s.division, d);
             let filled = (0..120).all(|b| (0..BEATS_PER_BAR * d).all(|k| pattern[b % pattern.len()][k].is_none() || plan.at(b as isize, k).is_some_and(|x| x.stressed)));
             filled && plan.words.len() == plan.words.iter().collect::<std::collections::HashSet<_>>().len()
-        })));
+        })).map(|s| s.name.as_str()).collect();
+        assert!(bad.is_empty(), "{mode:?} runs out on {bad:?}");
+        });
     }
 }

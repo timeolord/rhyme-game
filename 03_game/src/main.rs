@@ -20,8 +20,8 @@ fn word_bars(g: &Grid) -> usize {
     g.downbeats.len().saturating_sub(start_bar(g))
 }
 
-fn plan_for<'a>(words: &'a [Word], groups: &[Group], seed: u64, scheme: &Scheme, g: &Grid) -> Plan<'a> {
-    plan_words(words, groups, seed, scheme, word_bars(g))
+fn plan_for<'a>(words: &'a [Word], tiers: &[&[Group]], seed: u64, scheme: &Scheme, g: &Grid) -> Plan<'a> {
+    plan_words(words, tiers, seed, scheme, word_bars(g))
 }
 
 async fn load_text(path: &str) -> String {
@@ -51,7 +51,7 @@ fn new_session(a: &Analysis, player: Player) -> Session {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn snapshots(args: &[String], analysis: &Analysis, words: &[Word], groups: &[Group], schemes: &[Scheme]) {
+async fn snapshots(args: &[String], analysis: &Analysis, words: &[Word], groups: &[&[Group]], schemes: &[Scheme]) {
     let out = args.get(3).expect("--snap needs an output dir");
         let grid = grid_from_analysis(&analysis);
         let times: Vec<f64> = args[4..].iter().map(|t| t.parse::<f64>().expect("snapshot times are seconds")).collect();
@@ -63,7 +63,7 @@ async fn snapshots(args: &[String], analysis: &Analysis, words: &[Word], groups:
             draw_frame(&grid, &plan_for(words, groups, 1, &schemes[0], &grid), &schemes[0], *t, "snapshot");
             draw_seek_bar(&seek_bar(), &grid, *t, analysis.duration, false);
             draw_controls(true, false, away);
-            draw_button_bar(&schemes, 0, false, away);
+            draw_button_bar(&schemes, 0, false, PERFECT, away);
             draw_top_left(0.8, away);
             get_screen_data().export_png(&format!("{out}/{t:.2}.png"));
             next_frame().await;
@@ -72,7 +72,7 @@ async fn snapshots(args: &[String], analysis: &Analysis, words: &[Word], groups:
             ("menu", Box::new(|| {
                 draw_frame(&grid, &plan_for(words, groups, 1, &schemes[0], &grid), &schemes[0], first, "snapshot");
                 draw_seek_bar(&seek_bar(), &grid, first, analysis.duration, false);
-                draw_button_bar(&schemes, 0, true, dropdown_item(1).center());
+                draw_button_bar(&schemes, 0, true, PERFECT, dropdown_item(1).center());
             })),
             ("editor", Box::new(|| {
                 let ed = Editor { bars: inner.bars.clone(), division: inner.division, name: String::from("triplets"), ..new_editor(&schemes, 0) };
@@ -99,7 +99,7 @@ fn window_conf() -> Conf {
 #[macroquad::main(window_conf)]
 async fn main() {
     let words: Vec<Word> = serde_json::from_str(&load_text(RHYMES_FILE).await).expect("rhymes json");
-    let groups = rhyme_groups(&words, PERFECT);
+    let all_groups = rhyme_tiers(&words);
     let default_schemes = load_text(SCHEMES_FILE).await;
     // the player's own schemes (in a browser) merged over the templates: templates added later still show up, and a
     // saved scheme with a template's name wins. lines identical to a template are dropped, which also cleans up
@@ -119,7 +119,7 @@ async fn main() {
         // snapshot mode: draw the frame at each given song time to a png, no audio, fixed words, then exit
         if args.get(2).is_some_and(|a| a == "--snap") {
             let analysis: Analysis = serde_json::from_str(&load_text(&format!("01_analyze/output/{}/analysis.json", args[1])).await).expect("analysis json");
-            snapshots(&args, &analysis, &words, &groups, &schemes).await;
+            snapshots(&args, &analysis, &words, &tiers_for(&all_groups, PERFECT), &schemes).await;
             return;
         }
         args.get(1).filter(|a| !a.starts_with("--")).cloned()
@@ -135,11 +135,13 @@ async fn main() {
     let (mut menu_status, mut menu_progress, mut menu_failed) = (String::from("starting"), None::<f32>, false);
     let mut volume: f32 = stored(VOLUME_KEY).and_then(|v| v.trim().parse().ok()).unwrap_or(0.8);
     let mut volume_drag = false;
+    // how loose rhymes may be, kept as the words "slant" and "multi" when on
+    let mut mode: Mode = stored(MODE_KEY).map_or(PERFECT, |m| Mode { slant: m.contains("slant"), multi: m.contains("multi") });
 
     let mut seed: u64 = mix(get_time().to_bits());
     // every word of the song, worked out up front so none repeats, and what it was worked out from
     let mut plan: Plan = Plan::empty();
-    let mut plan_key: Option<(u64, Scheme, usize)> = None;
+    let mut plan_key: Option<(u64, Scheme, usize, Mode)> = None;
     let mut status = String::from("auto grid");
     // start on the scheme picked last time, if it still exists
     let mut scheme: usize = stored(CHOICE_KEY).and_then(|n| schemes.iter().position(|s| s.name == n.trim())).unwrap_or(0);
@@ -271,6 +273,10 @@ async fn main() {
         if is_mouse_button_released(MouseButton::Left) && volume_bar().contains(mouse.into()) {
             let _ = store(VOLUME_KEY, &format!("{volume:.2}"));
         }
+        if is_mouse_button_pressed(MouseButton::Left) && !menu_open && mode_click(mode, mouse.into()) != mode {
+            mode = mode_click(mode, mouse.into());
+            let _ = store(MODE_KEY, &[(mode.slant, "slant"), (mode.multi, "multi")].iter().filter(|m| m.0).map(|m| m.1).collect::<Vec<_>>().join(" "));
+        }
         if is_mouse_button_pressed(MouseButton::Left) && edit_button().contains(mouse.into()) {
             // drop anything typed before, so it doesn't land in the name
             std::iter::from_fn(get_char_pressed).for_each(drop);
@@ -343,17 +349,17 @@ async fn main() {
             let _ = store(CHOICE_KEY, &chosen);
         }
         // replan only when something the plan depends on changed: new words, another scheme, or a moved start
-        let key = (seed, schemes[scheme].clone(), word_bars(&s.grid));
+        let key = (seed, schemes[scheme].clone(), word_bars(&s.grid), mode);
         if plan_key.as_ref() != Some(&key) {
-            plan = plan_for(&words, &groups, seed, &schemes[scheme], &s.grid);
+            plan = plan_for(&words, &tiers_for(&all_groups, mode), seed, &schemes[scheme], &s.grid);
             plan_key = Some(key);
         }
         // hovering a button explains it in the status line
-        let hint = (!menu_open).then(|| control_at(mouse.into())).flatten().map(control_hint);
+        let hint = (!menu_open).then(|| control_at(mouse.into()).map(control_hint).or_else(|| mode_hint(mouse.into()))).flatten();
         draw_frame(&s.grid, &plan, &schemes[scheme], pos, hint.unwrap_or(&status));
         draw_seek_bar(&bar, &s.grid, pos, s.duration, s.drag.is_some());
         draw_controls(s.player.playing(), tapping, mouse.into());
-        draw_button_bar(&schemes, scheme, menu_open, mouse.into());
+        draw_button_bar(&schemes, scheme, menu_open, mode, mouse.into());
         draw_top_left(volume, mouse.into());
         next_frame().await
     }

@@ -1,6 +1,6 @@
 // everything drawn on screen: the scrolling bars, the seek bar, the scheme dropdown and the scheme editor
 use crate::grid::{BEATS_PER_BAR, Grid, index_at, local_bpm, nearest_index, start_bar};
-use crate::scheme::{Bar, DIVISIONS, Plan, Scheme, Syllable, empty_bar, remap};
+use crate::scheme::{Bar, DIVISIONS, Mode, Plan, Scheme, Syllable, empty_bar, remap};
 use macroquad::prelude::*;
 
 // how long rows take to glide up one slot when a new bar starts
@@ -553,8 +553,35 @@ pub fn draw_editor(ed: &Editor, templates: &[Scheme], mouse: Vec2) {
     draw_dropdown(templates, ed.template, ed.menu_open, mouse);
 }
 
-// the top right controls in the game view: edit button and scheme dropdown
-pub fn draw_button_bar(schemes: &[Scheme], selected: usize, open: bool, mouse: Vec2) {
+// toggles for how loose rhymes may be, left of the edit button
+pub fn slant_button() -> Rect {
+    Rect::new(screen_width() - 480.0, 14.0, 70.0, 32.0)
+}
+
+pub fn multi_button() -> Rect {
+    Rect::new(screen_width() - 404.0, 14.0, 70.0, 32.0)
+}
+
+pub fn mode_click(mode: Mode, mouse: Vec2) -> Mode {
+    match (slant_button().contains(mouse), multi_button().contains(mouse)) {
+        (true, _) => Mode { slant: !mode.slant, ..mode },
+        (_, true) => Mode { multi: !mode.multi, ..mode },
+        _ => mode,
+    }
+}
+
+pub fn mode_hint(mouse: Vec2) -> Option<&'static str> {
+    match (slant_button().contains(mouse), multi_button().contains(mouse)) {
+        (true, _) => Some("slant rhymes: only the vowels have to match, nation with vacant"),
+        (_, true) => Some("multisyllable rhymes: the syllable before the stress rhymes too, location with rotation"),
+        _ => None,
+    }
+}
+
+// the top right controls in the game view: rhyme toggles, edit button and scheme dropdown
+pub fn draw_button_bar(schemes: &[Scheme], selected: usize, open: bool, mode: Mode, mouse: Vec2) {
+    draw_button(slant_button(), "slant", mouse, mode.slant);
+    draw_button(multi_button(), "multi", mouse, mode.multi);
     draw_button(edit_button(), "edit", mouse, false);
     draw_dropdown(schemes, selected, open, mouse);
 }
