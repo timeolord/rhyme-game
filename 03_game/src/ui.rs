@@ -1,6 +1,6 @@
 // everything drawn on screen: the scrolling bars, the seek bar, the scheme dropdown and the scheme editor
 use crate::grid::{BEATS_PER_BAR, Grid, index_at, local_bpm, nearest_index, start_bar};
-use crate::scheme::{Bar, DIVISIONS, Plan, Scheme, empty_bar, remap};
+use crate::scheme::{Bar, DIVISIONS, Plan, Scheme, Syllable, empty_bar, remap};
 use macroquad::prelude::*;
 
 // how long rows take to glide up one slot when a new bar starts
@@ -77,52 +77,63 @@ fn slot_alpha(s: f32) -> f32 {
     }
 }
 
-// a row is one bar with its slots spread evenly: a rhyme word where the scheme has a letter, a beat dot on each beat,
-// and a small tick on the slots between beats; intro bars are dots and ticks only
+// a row is one bar with its slots spread evenly. each slot is a beat dot (on the beat), a small tick (between beats),
+// or a syllable floating over a dot in its letter's color; a word's syllables are joined by a thin line in that color,
+// its stressed syllable (the one on the scheme's mark) is bigger and brighter. bar is counted from where words start,
+// negative for intro bars, which only get syllables when the first word's lead in reaches back into them
 #[allow(clippy::too_many_arguments)]
-fn draw_row(plan: &Plan, scheme: &Scheme, word_bar: Option<usize>, y: f32, alpha: f32, now: bool, in_slot: Option<usize>) {
-    let div = scheme.division;
+fn draw_row(plan: &Plan, bar: isize, y: f32, alpha: f32, now: bool, in_slot: Option<usize>) {
+    let div = plan.division;
     let slots = BEATS_PER_BAR * div;
     let slot_w = (screen_width() - 80.0) / slots as f32;
     let cx = |s: usize| 40.0 + slot_w * (s as f32 + 0.5);
-    let words: Vec<Option<(u8, &str)>> = (0..slots)
-        .map(|s| word_bar.and_then(|b| scheme.bars[b % scheme.bars.len()][s].zip(plan.get(b).and_then(|row| row.get(s).copied().flatten()))))
-        .collect();
-    let taken: Vec<usize> = (0..slots).filter(|&s| words[s].is_some()).collect();
-    // a word may spread until halfway to the next word, or to the window edge
+    let syl: Vec<Option<Syllable>> = (0..slots).map(|s| plan.at(bar, s)).collect();
+    let taken: Vec<usize> = (0..slots).filter(|&s| syl[s].is_some()).collect();
+    // a syllable may spread until halfway to the next one, or to the window edge
     let room = |s: usize| {
         let near = taken.iter().filter(|&&o| o != s).map(|&o| o.abs_diff(s) as f32 * slot_w / 2.0).fold(f32::MAX, f32::min);
         let edge = cx(s).min(screen_width() - cx(s)) - 8.0;
-        2.0 * near.min(edge).min(slot_w * div as f32 * 1.5) - 10.0
+        2.0 * near.min(edge).min(slot_w * 2.0) - 6.0
     };
-    // the rhythm line: beat dots and smaller in between ticks, a letter colored marker where a word lands
+    // joins between syllables of the same word, under the dots
+    (1..slots).for_each(|s| {
+        if let (Some(a), Some(b)) = (syl[s - 1], syl[s]) {
+            if a.word == b.word {
+                draw_line(cx(s - 1), y + 14.0, cx(s), y + 14.0, 2.0, dim(letter_color(a.letter), alpha * 0.5));
+            }
+        }
+    });
+    // the rhythm line
     (0..slots).for_each(|s| {
         let lit = now && in_slot == Some(s);
         let played = now && in_slot.is_some_and(|i| i > s);
         let on_beat = s % div == 0;
-        let base = match (words[s], on_beat && s == 0) {
-            (Some((letter, _)), _) => letter_color(letter),
+        let base = match (syl[s], on_beat && s == 0) {
+            (Some(x), _) => letter_color(x.letter),
             (None, true) => ORANGE,
             (None, false) => WHITE,
         };
-        let color = if lit { base } else if played { dim(base, 0.5) } else if words[s].is_some() { dim(base, alpha * 0.8) } else { dim(DARKGRAY, alpha) };
-        let size = match (on_beat || words[s].is_some(), lit) {
-            (true, true) => 14.0,
-            (true, false) => 8.0,
-            (false, true) => 8.0,
-            (false, false) => 4.0,
+        let color = if lit { base } else if played { dim(base, 0.5) } else if syl[s].is_some() { dim(base, alpha * 0.8) } else { dim(DARKGRAY, alpha) };
+        let size = match (syl[s].map(|x| x.stressed), on_beat, lit) {
+            (Some(true), _, true) | (None, true, true) => 14.0,
+            (Some(false), _, true) | (None, false, true) => 9.0,
+            (Some(true), _, false) | (None, true, false) => 8.0,
+            (Some(false), _, false) => 6.0,
+            (None, false, false) => 4.0,
         };
         draw_circle(cx(s), y + 14.0, size, color);
     });
-    // words float above the slot they land on, shrinking when neighbours are close
-    (0..slots).filter_map(|s| words[s].map(|w| (s, w))).for_each(|(s, (letter, word))| {
+    // syllables float above their slot, shrinking when neighbours are close
+    (0..slots).filter_map(|s| syl[s].map(|x| (s, x))).for_each(|(s, x)| {
         let landing = now && in_slot == Some(s);
-        let color = if landing { WHITE } else { dim(letter_color(letter), alpha) };
-        fitted(word, cx(s), y - 14.0, if landing { 44.0 } else { 36.0 }, room(s), color);
+        let (size, fade) = if x.stressed { (36.0, 1.0) } else { (26.0, 0.75) };
+        let color = if landing { WHITE } else { dim(letter_color(x.letter), alpha * fade) };
+        fitted(x.text, cx(s), y - 14.0, if landing { size * 1.2 } else { size }, room(s), color);
     });
 }
 
 pub fn draw_frame(g: &Grid, plan: &Plan, scheme: &Scheme, pos: f64, status: &str) {
+    let div = plan.division;
     clear_background(BG);
     let h = screen_height();
     let bar = index_at(&g.downbeats, pos);
@@ -130,7 +141,7 @@ pub fn draw_frame(g: &Grid, plan: &Plan, scheme: &Scheme, pos: f64, status: &str
     let beat = index_at(&g.beats, pos);
     let in_bar = bar.and_then(|b| beat.map(|i| i.saturating_sub(nearest_index(&g.beats, g.downbeats[b])).min(BEATS_PER_BAR - 1)));
     let through = beat.and_then(|i| g.beats.get(i + 1).map(|next| ((pos - g.beats[i]) / (next - g.beats[i])).clamp(0.0, 0.999)));
-    let in_slot = in_bar.map(|k| k * scheme.division + (through.unwrap_or(0.0) * scheme.division as f64) as usize);
+    let in_slot = in_bar.map(|k| k * div + (through.unwrap_or(0.0) * div as f64) as usize);
     let first = start_bar(g);
     let n = bar.unwrap_or(0);
 
@@ -144,8 +155,7 @@ pub fn draw_frame(g: &Grid, plan: &Plan, scheme: &Scheme, pos: f64, status: &str
         let slot = k as f32 - n as f32 + lag;
         let alpha = slot_alpha(slot);
         if alpha > 0.0 {
-            let word_bar = (k >= first).then(|| k - first);
-            draw_row(plan, scheme, word_bar, (y_now + slot * spacing).round(), alpha, bar == Some(k), in_slot);
+            draw_row(plan, k as isize - first as isize, (y_now + slot * spacing).round(), alpha, bar == Some(k), in_slot);
         }
     });
 

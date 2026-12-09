@@ -127,7 +127,7 @@ async fn main() {
 
     let mut seed: u64 = mix(get_time().to_bits());
     // every word of the song, worked out up front so none repeats, and what it was worked out from
-    let mut plan: Plan = Vec::new();
+    let mut plan: Plan = Plan::empty();
     let mut plan_key: Option<(u64, Scheme, usize)> = None;
     let mut status = String::from("auto grid");
     // start on the scheme picked last time, if it still exists
