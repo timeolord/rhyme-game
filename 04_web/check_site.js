@@ -70,7 +70,20 @@ const p1 = await evaluate("position()");
 await sleep(3000);
 const p2 = await evaluate("position()");
 console.log(`audio position ${p1?.toFixed(2)}s then ${p2?.toFixed(2)}s three seconds later`);
-const { data } = await send("Page.captureScreenshot", { format: "png" });
-await Deno.writeFile(shot, Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+const capture = async (path) => {
+  const { data } = await send("Page.captureScreenshot", { format: "png" });
+  await Deno.writeFile(path, Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+};
+await capture(shot);
+
+// back to setup: the beat should now be in the saved list, and playing it again should skip the analysis
+await evaluate("document.querySelector('#new-beat').click()");
+await sleep(500);
+console.log(`saved beats listed: ${await evaluate("JSON.stringify([...document.querySelectorAll('#saved option')].map((o) => o.textContent))")}`);
+await capture(shot.replace(/\.png$/, "-library.png"));
+const t1 = Date.now();
+await evaluate("document.querySelector('#play-saved').click()");
+while (!(await evaluate("document.querySelector('#setup').hidden === true")) && Date.now() - t1 < 60000) await sleep(100);
+console.log(`replaying the saved beat took ${((Date.now() - t1) / 1000).toFixed(2)}s, status said: ${await evaluate("document.querySelector('#analysis-status').textContent")}`);
 console.log(problems.length ? `console problems:\n  ${[...new Set(problems)].join("\n  ")}` : "no console errors");
 ws.close();
